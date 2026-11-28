@@ -59,7 +59,7 @@ export default function KYCPolicyPage() {
             >
               <h2 className="text-2xl font-bold text-white">2. Verification Fees</h2>
               <p className="text-white/70 leading-relaxed">
-                Identity verification (KYC) is required to access OZAMAPAY services. A fee of ~3,375 HTG applies.
+                Identity verification (KYC) is required to access OZAMAPAY services. {/* 28/11/2026 — KYC gratuit (Sumsub) */}It is free.
               </p>
             </motion.div>
 
