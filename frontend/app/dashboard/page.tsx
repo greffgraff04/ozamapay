@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import {
@@ -530,7 +530,13 @@ export default function Dashboard() {
   
   const [idCardFile, setIdCardFile] = useState<File | null>(null);
   const [userPhotoFile, setUserPhotoFile] = useState<File | null>(null);
-  
+
+  // 28/11/2026 — Parcours KYC aligné sur le mobile : Sumsub est l'unique
+  // parcours. Lien demandé à l'affichage de l'écran KYC, ouvert en nouvel onglet.
+  const [sumsubUrl, setSumsubUrl] = useState<string | null>(null);
+  const [sumsubLinkLoading, setSumsubLinkLoading] = useState(false);
+  const [sumsubLinkError, setSumsubLinkError] = useState(false);
+
   const idCardInputRef = useRef<HTMLInputElement>(null);
   const userPhotoInputRef = useRef<HTMLInputElement>(null);
   const profilePhotoInputRef = useRef<HTMLInputElement>(null);
@@ -1477,7 +1483,79 @@ export default function Dashboard() {
     } catch (e) { alert("Erè koneksyon"); }
   };
 
-  // --- SUBMIT KYC WITH TWO PHOTOS (ID + PROFILE PHOTO) ---
+  // 28/11/2026 — Sumsub : récupère le lien WebSDK. Appelé à l'affichage de
+  // l'écran KYC (useEffect sur showKycForm) et par le bouton « Réessayer ».
+  const fetchSumsubLink = useCallback(async () => {
+    setSumsubLinkLoading(true);
+    setSumsubLinkError(false);
+    setSumsubUrl(null);
+    try {
+      const token = localStorage.getItem('token');
+      const currentBackendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || backendUrl;
+      const res = await fetch(`${currentBackendUrl}/kyc/sumsub/link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: '{}',
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      const data = await res.json();
+      if (!data?.url) throw new Error('no url');
+      setSumsubUrl(data.url);
+    } catch {
+      setSumsubLinkError(true);
+    } finally {
+      setSumsubLinkLoading(false);
+    }
+  }, [backendUrl]);
+
+  const openSumsub = () => { if (sumsubUrl) window.open(sumsubUrl, '_blank'); };
+
+  // Demande le lien dès que l'écran KYC s'affiche (évite le blocage de popup).
+  useEffect(() => { if (showKycForm) fetchSumsubLink(); }, [showKycForm, fetchSumsubLink]);
+
+  // Au retour de l'onglet Sumsub : recharge le statut (en plus du polling et du
+  // visibilitychange existants).
+  useEffect(() => {
+    const onFocus = () => fetchData();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
+  // 28/11/2026 — Panneau Sumsub (unique parcours KYC) : chargement, erreur
+  // (+ Réessayer), état REJECTED (+ Reprendre la vérification), ouverture onglet.
+  const renderSumsubKyc = () => {
+    const rejected = user?.kyc?.status === 'REJECTED';
+    if (sumsubLinkError) {
+      return (
+        <div className="p-5 bg-[var(--oz-surface)] border border-[var(--oz-border)] rounded-2xl text-center space-y-4">
+          <p className="text-xs font-bold text-[var(--oz-text)]">La vérification d&apos;identité est momentanément indisponible. Réessaie dans quelques minutes.</p>
+          <button onClick={fetchSumsubLink} className="w-full bg-[#FF6B00] text-white py-4 rounded-2xl font-black uppercase italic tracking-widest text-xs transition-all active:scale-95 hover:bg-[#e66000]">Réessayer</button>
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-4">
+        {rejected && (
+          <div className="p-4 bg-red-50 rounded-2xl border border-red-100">
+            <p className="text-[10px] font-black uppercase text-red-700 tracking-widest">Verifikasyon refize</p>
+            <p className="text-[9px] font-bold text-red-600 mt-1 leading-relaxed">Dokiman yo pa t aksepte. Ou ka reprann verifikasyon an.</p>
+          </div>
+        )}
+        <button onClick={openSumsub} disabled={sumsubLinkLoading || !sumsubUrl}
+          className="w-full bg-[#FF6B00] text-white py-5 rounded-2xl font-black uppercase italic tracking-widest shadow-lg text-xs transition-all active:scale-95 hover:bg-[#e66000] flex items-center justify-center gap-2 disabled:opacity-50">
+          {sumsubLinkLoading
+            ? <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+            : (rejected ? 'Reprann Verifikasyon' : 'Kòmanse Verifikasyon')}
+        </button>
+        <p className="text-[8px] font-bold uppercase tracking-wider text-[var(--oz-text-sec)] text-center">Verifikasyon an ap louvri nan yon nouvo onglet.</p>
+      </div>
+    );
+  };
+
+  // 28/11/2026 — LEGACY, INACCESSIBLE : l'ancien formulaire maison (champs +
+  // upload pièce/selfie + contrôle de solde + POST /kyc/submit) n'est plus
+  // atteignable depuis l'UI (bloc {false && …} dans l'onglet profil). Conservé
+  // volontairement — ne pas supprimer. Remplacé par renderSumsubKyc().
   // --- SUBMIT KYC WITH TWO PHOTOS (ID + PROFILE PHOTO) ---
   const handleKycSubmit = async () => {
     if (!kycData.firstName || !kycData.lastName || !kycData.idNumber || !kycData.line1 || !kycData.city) {
@@ -4180,6 +4258,14 @@ export default function Dashboard() {
                     <VideoGuideBadge phrase="Kijan pou verifye idantite ou?" />
                   </div>
                 </div>
+                {/* 28/11/2026 — Sumsub = parcours KYC unique (aligné sur le mobile).
+                    Lien demandé à l'affichage via useEffect(showKycForm), ouvert
+                    en nouvel onglet. L'ancien formulaire maison ci-dessous est
+                    CONSERVÉ mais INACCESSIBLE (false &&) — ne pas supprimer. */}
+                <div className="space-y-4">
+                  {renderSumsubKyc()}
+                </div>
+                {false && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
@@ -4236,7 +4322,7 @@ export default function Dashboard() {
                       <label className="text-[9px] font-black uppercase text-[var(--oz-text-sec)] ml-1 tracking-widest">Foto Pyès Idantite</label>
                       <button type="button" onClick={() => idCardInputRef.current?.click()} className="w-full p-5 rounded-2xl border-2 border-dashed border-[#FF6B00]/30 bg-orange-50/50 flex flex-col items-center gap-2 hover:bg-orange-50 transition-all">
                         <FileText size={22} className="text-[#FF6B00]" />
-                        <span className="text-[8px] font-black uppercase italic text-[var(--oz-text-sec)] text-center">{idCardFile ? idCardFile.name : 'Chwazi foto pyès'}</span>
+                        <span className="text-[8px] font-black uppercase italic text-[var(--oz-text-sec)] text-center">{idCardFile?.name ?? 'Chwazi foto pyès'}</span>
                       </button>
                       <input type="file" accept="image/jpeg,image/jpg,image/png,image/webp" ref={idCardInputRef} hidden onChange={(e) => setIdCardFile(e.target.files?.[0] || null)} />
                     </div>
@@ -4244,7 +4330,7 @@ export default function Dashboard() {
                       <label className="text-[9px] font-black uppercase text-[var(--oz-text-sec)] ml-1 tracking-widest">Selfie / Portrait</label>
                       <button type="button" onClick={() => userPhotoInputRef.current?.click()} className="w-full p-5 rounded-2xl border-2 border-dashed border-[#FF6B00]/30 bg-orange-50/50 flex flex-col items-center gap-2 hover:bg-orange-50 transition-all">
                         <Camera size={22} className="text-[#FF6B00]" />
-                        <span className="text-[8px] font-black uppercase italic text-[var(--oz-text-sec)] text-center">{userPhotoFile ? userPhotoFile.name : 'Chwazi selfie'}</span>
+                        <span className="text-[8px] font-black uppercase italic text-[var(--oz-text-sec)] text-center">{userPhotoFile?.name ?? 'Chwazi selfie'}</span>
                       </button>
                       <input type="file" accept="image/jpeg,image/jpg,image/png,image/webp" ref={userPhotoInputRef} hidden onChange={(e) => setUserPhotoFile(e.target.files?.[0] || null)} />
                     </div>
@@ -4266,6 +4352,7 @@ export default function Dashboard() {
                       : (pricing.renaissancePricingEnabled ? 'Soumèt GRATIS' : 'Peye ~3,375 HTG & Soumèt')}
                   </button>
                 </div>
+                )}
               </div>
             ) : (
               /* PROFILE VIEW */
@@ -4457,7 +4544,7 @@ export default function Dashboard() {
                     <div className="flex-1 text-left">
                       <p className="font-black italic uppercase text-[12px]" style={{ color: colors.textPrimary, letterSpacing: 0.5 }}>Verifikasyon KYC</p>
                       <p className="text-[10px]" style={{ color: colors.textSecondary }}>
-                        {user?.kyc?.status === 'APPROVED' ? 'Verifye — Aksè Konplè' : user?.kyc?.status === 'PENDING' ? 'Anba revizyon...' : 'Pa Verifye'}
+                        {user?.kyc?.status === 'APPROVED' ? 'Verifye — Aksè Konplè' : user?.kyc?.status === 'PENDING' ? 'Anba revizyon...' : user?.kyc?.status === 'REJECTED' ? 'Refize — Reprann verifikasyon' : 'Pa Verifye'}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -4465,6 +4552,8 @@ export default function Dashboard() {
                         <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded-full" style={{ backgroundColor: 'rgba(34,197,94,0.15)', color: colors.success }}>✓ Fèt</span>
                       ) : user?.kyc?.status === 'PENDING' ? (
                         <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded-full" style={{ backgroundColor: 'rgba(249,115,22,0.15)', color: '#f97316' }}>Annatant</span>
+                      ) : user?.kyc?.status === 'REJECTED' ? (
+                        <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded-full" style={{ backgroundColor: 'rgba(239,68,68,0.15)', color: '#ef4444' }}>Refize</span>
                       ) : (
                         <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded-full" style={{ backgroundColor: colors.background, color: colors.textSecondary }}>
                           {pricing.renaissancePricingEnabled ? 'GRATIS' : '~3,375 HTG'}
