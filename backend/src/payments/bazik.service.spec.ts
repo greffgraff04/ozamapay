@@ -6,6 +6,7 @@ import * as dotenv from 'dotenv';
 dotenv.config();
 
 import { BazikService, verifyBazikWebhookSignature } from './bazik.service';
+import { Logger } from '@nestjs/common';
 import { createHmac } from 'crypto';
 
 const ORIGINAL_ENV = { ...process.env };
@@ -301,11 +302,11 @@ describe('BazikService', () => {
     expect(prisma.wallets.get('wallet-1').balance).toBe(1000);
   });
 
-  it('reconcilePendingPayments (cron): cancels a PENDING transaction past the 35-min expiry window when the order is still not paid', async () => {
+  it('reconcilePendingPayments (cron): cancels a PENDING transaction past the 3-hour expiry window when the order is still not paid', async () => {
     const prisma = buildFakePrisma();
     prisma.wallets.set('wallet-1', { id: 'wallet-1', balance: 1000 });
     prisma.walletsByUser.set('user-1', 'wallet-1');
-    const old = new Date(Date.now() - 40 * 60 * 1000);
+    const old = new Date(Date.now() - 200 * 60 * 1000);
     prisma.transactions.set('tx-1', {
       id: 'tx-1',
       receiverWalletId: 'wallet-1',
@@ -326,7 +327,7 @@ describe('BazikService', () => {
     expect(prisma.transactions.get('tx-1').status).toBe('CANCELLED');
   });
 
-  it('reconcilePendingPayments (cron): leaves a PENDING transaction alone when it is stale (>5min) but not yet expired (<35min)', async () => {
+  it('reconcilePendingPayments (cron): leaves a PENDING transaction alone when it is stale (>5min) but not yet expired (<3h)', async () => {
     const prisma = buildFakePrisma();
     prisma.wallets.set('wallet-1', { id: 'wallet-1', balance: 1000 });
     prisma.walletsByUser.set('user-1', 'wallet-1');
@@ -349,6 +350,37 @@ describe('BazikService', () => {
     await service.reconcilePendingPayments();
 
     expect(prisma.transactions.get('tx-1').status).toBe('PENDING');
+  });
+
+  it('handleWebhookEvent: late payment on an already-CANCELLED tx — logs an alert, does NOT auto-credit', async () => {
+    const prisma = buildFakePrisma();
+    prisma.wallets.set('wallet-1', { id: 'wallet-1', balance: 1000 });
+    prisma.walletsByUser.set('user-1', 'wallet-1');
+    prisma.transactions.set('tx-1', {
+      id: 'tx-1',
+      receiverWalletId: 'wallet-1',
+      type: 'TOPUP',
+      status: 'CANCELLED', // we already gave up on it
+      method: 'Bazik',
+      reference: 'BZK_sandbox_abc123',
+      amount: 1000,
+      fee: 60,
+      netAmount: 940,
+      createdAt: new Date(Date.now() - 240 * 60 * 1000),
+    });
+    mockFetchRouter({ orderStatus: 'successful' }); // Bazik now says it was paid
+    const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+    const service = new BazikService(prisma as any, buildMailService() as any);
+    await service.handleWebhookEvent('BZK_sandbox_abc123');
+
+    // No automatic credit: balance untouched, tx stays CANCELLED.
+    expect(prisma.wallets.get('wallet-1').balance).toBe(1000);
+    expect(prisma.transactions.get('tx-1').status).toBe('CANCELLED');
+    // But a loud alert was raised for manual settlement.
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ALERTE PAIEMENT TARDIF'));
+
+    errorSpy.mockRestore();
   });
 
   it('reconcilePendingPayments (cron): recovers a missed webhook — credits a stale PENDING transaction once GET /order confirms success', async () => {

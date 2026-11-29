@@ -11,10 +11,15 @@ const MASTER_ID = process.env.OZAMAPAY_MASTER_ID as string;
 // Transactions older than this are checked by the catch-up cron (webhook may
 // have been missed/delayed).
 const STALE_CHECK_MINUTES = 5;
-// Bazik's own redirectUrl is documented to expire after 30 min — 35 is a
-// small safety buffer so we never cancel a link the client could still pay
-// through.
-const EXPIRE_AFTER_MINUTES = 35;
+// Reconciliation window: how long after creation we keep polling Bazik for a
+// PENDING deposit before giving up and marking it CANCELLED. A client can pay
+// via MonCash well after opening the link, so we keep the window wide (3 h by
+// default) to avoid cancelling a deposit the client still completes. Tunable at
+// runtime via BAZIK_EXPIRE_AFTER_MINUTES (no redeploy needed).
+function expireAfterMinutes(): number {
+  const raw = Number(process.env.BAZIK_EXPIRE_AFTER_MINUTES);
+  return Number.isFinite(raw) && raw > 0 ? raw : 180;
+}
 // Soft idempotency window for re-submitting the same deposit form (mirrors
 // MonCashConnectService's 10-min window, widened a bit since Bazik's own
 // link lives longer — see moncashconnect.service.ts createPaymentRequest()).
@@ -263,6 +268,23 @@ export class BazikService {
       return;
     }
     if (transaction.status !== 'PENDING') {
+      // Safety net for late payments: if a client paid AFTER we cancelled the
+      // deposit (past the reconciliation window), Bazik may now report it as
+      // COMPLETED. We must NOT auto-credit a CANCELLED tx — raise a loud alert
+      // instead so it can be settled by hand.
+      if (transaction.status === 'CANCELLED') {
+        const lateStatus = await this.checkOrderStatus(orderId);
+        if (lateStatus === 'COMPLETED') {
+          this.logger.error(
+            `[Bazik] ALERTE PAIEMENT TARDIF — Bazik renvoie COMPLETED sur une transaction ` +
+              `déjà CANCELLED. AUCUN crédit automatique — à traiter manuellement. ` +
+              `orderId=${orderId} txId=${transaction.id} ` +
+              `clientUserId=${transaction.receiverWallet?.userId ?? '?'} ` +
+              `walletId=${transaction.receiverWalletId ?? '?'} ` +
+              `montant=${transaction.amount} net=${transaction.netAmount} HTG`,
+          );
+        }
+      }
       this.logger.log(`[Bazik] reconcile: tx ${transaction.id} already ${transaction.status} — skipping`);
       return;
     }
@@ -388,7 +410,7 @@ export class BazikService {
   @Cron('*/5 * * * *')
   async reconcilePendingPayments(): Promise<void> {
     const staleCutoff = new Date(Date.now() - STALE_CHECK_MINUTES * 60 * 1000);
-    const expireCutoff = new Date(Date.now() - EXPIRE_AFTER_MINUTES * 60 * 1000);
+    const expireCutoff = new Date(Date.now() - expireAfterMinutes() * 60 * 1000);
 
     const stale = await this.prisma.transaction.findMany({
       where: {
