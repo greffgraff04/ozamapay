@@ -33,7 +33,13 @@ const CARD_BILLING = {
 
 const CARD_PROVIDER_OPTIONS: { key: 'STROWALLET_NFC' | 'BSICARDS_MASTERCARD_EUR'; label: string; sublabel: string }[] = [
   { key: 'STROWALLET_NFC', label: 'Visa', sublabel: 'USD · depo minim $3' },
-  { key: 'BSICARDS_MASTERCARD_EUR', label: 'Mastercard', sublabel: 'EUR · kreye vid, rechaje apre' },
+  // 30/11/2026 — Option Mastercard EUR masquée temporairement : le fournisseur
+  // de cartes EUR est en panne (chaque création renvoie une page d'erreur HTML).
+  // On garde l'entrée en commentaire pour la rétablir dès que le fournisseur
+  // refonctionne. Les cartes EUR déjà actives continuent de s'afficher et de
+  // fonctionner : le rendu se base sur card.provider/currency lus en base, pas
+  // sur cette liste. Le garde serveur correspondant est dans cards.service.ts.
+  // { key: 'BSICARDS_MASTERCARD_EUR', label: 'Mastercard', sublabel: 'EUR · kreye vid, rechaje apre' },
 ];
 
 const PAYMENT_INFO = {
@@ -3590,7 +3596,7 @@ export default function Dashboard() {
                         radius={0}
                         showCardDetails={showCardDetails}
                       />
-                      {myCards.length < CARD_PROVIDER_OPTIONS.length && (
+                      {CARD_PROVIDER_OPTIONS.some((opt) => !myCards.some((c: any) => c.provider === opt.key)) && (
                         <button
                           onClick={() => setShowAddCardFlow(true)}
                           className="flex items-center justify-center gap-[6px] mx-auto mt-3 active:scale-95 transition-all"
@@ -3810,7 +3816,7 @@ export default function Dashboard() {
                           radius={0}
                           showCardDetails={showCardDetails}
                         />
-                        {myCards.length < CARD_PROVIDER_OPTIONS.length && (
+                        {CARD_PROVIDER_OPTIONS.some((opt) => !myCards.some((c: any) => c.provider === opt.key)) && (
                           <button
                             onClick={() => setShowAddCardFlow(true)}
                             className="flex items-center justify-center gap-[6px] mx-auto active:scale-95 transition-all"

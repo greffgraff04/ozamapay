@@ -64,7 +64,19 @@ export class CardsService {
       return this.strowalletService.createAndFundCard(userId, Number(amountUsd));
     }
     if (provider === BSICARDS_EUR) {
-      return this.bsicardsEuroService.createCard(userId);
+      // 30/11/2026 — Création Mastercard EUR désactivée temporairement : le
+      // fournisseur EUR est en panne (chaque appel renvoie une page HTML
+      // d'erreur, échec garanti). On renvoie un message clair AU LIEU de
+      // laisser l'appel partir vers ce fournisseur mort. Garde côté serveur,
+      // en plus du masquage de l'option côté front (dashboard/page.tsx).
+      // N'affecte QUE la création : my-cards / my-card / secret-details / fund /
+      // freeze / unfreeze et les routes admin /admin/bsicards/* restent intacts,
+      // donc les cartes EUR existantes continuent de s'afficher et de
+      // fonctionner. À rétablir (retirer ce throw) dès que le fournisseur EUR
+      // refonctionne.
+      throw new BadRequestException(
+        'Kat Mastercard an euro a pa disponib pou kounye a. Ou ka kreye yon kat Visa an dola ($) pito.',
+      );
     }
     throw new BadRequestException('Provider kat envalid');
   }
