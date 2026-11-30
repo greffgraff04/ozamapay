@@ -210,6 +210,34 @@ export class StrowalletService {
   };
   readonly DEFAULT_HAITI_POSTAL = 'HT6110';
 
+  // 30 nov 2026 — ZiiroPay exige aussi un `state` non vide ("The state field
+  // is required", confirmé live pour bobbs888 dont le formulaire maison avait
+  // laissé state=""). Symétrique à HAITI_CITY_POSTAL : mêmes clés (via
+  // normalizeCityKey), département d'Haïti correspondant. Ville inconnue →
+  // DEFAULT_HAITI_DEPARTMENT. Sert UNIQUEMENT au payload fournisseur (jamais écrit en BDD).
+  readonly HAITI_CITY_DEPARTMENT: Record<string, string> = {
+    'port-au-prince': 'Ouest',
+    'petion-ville': 'Ouest',
+    delmas: 'Ouest',
+    carrefour: 'Ouest',
+    jacmel: 'Sud-Est',
+    'les cayes': 'Sud',
+    'cap-haitien': 'Nord',
+    gonaives: 'Artibonite',
+    'saint-marc': 'Artibonite',
+    jeremie: "Grand'Anse",
+    hinche: 'Centre',
+    'port-de-paix': 'Nord-Ouest',
+    'fort-liberte': 'Nord-Est',
+    miragoane: 'Nippes',
+  };
+  readonly DEFAULT_HAITI_DEPARTMENT = 'Ouest';
+
+  // Format accepté par ZiiroPay pour postal_code : 3 à 12 caractères
+  // alphanumériques, espaces et tirets. Un zip hors format (ex. "13") était
+  // envoyé tel quel et rejeté — désormais traité comme vide (repli ville).
+  readonly POSTAL_CODE_FORMAT = /^[A-Za-z0-9 -]{3,12}$/;
+
   // Minuscule, sans accents, sans chiffres/symboles (garde lettres/espaces/tirets).
   // Ex: "Pétion-Ville" → "petion-ville", "Delmas 71" → "delmas".
   private normalizeCityKey(city: string | null | undefined): string {
@@ -222,18 +250,40 @@ export class StrowalletService {
       .trim();
   }
 
-  // Si zipCode déjà rempli → on le garde tel quel (aucun repli). Sinon on le
-  // déduit de la ville ; ville inconnue → DEFAULT_HAITI_POSTAL (HT6110).
+  // Si zipCode rempli ET au bon format (POSTAL_CODE_FORMAT) → on le garde tel
+  // quel. Sinon (vide OU format invalide, ex. "13" rejeté "3 to 12 characters")
+  // → repli sur la ville ; ville inconnue → DEFAULT_HAITI_POSTAL (HT6110).
+  // 30 nov 2026 — avant, tout zip non vide était envoyé aveuglément et un zip
+  // hors format causait un rejet fournisseur. BDD jamais modifiée.
   resolveProviderPostalCode(
     zipCode: string | null | undefined,
     city: string | null | undefined,
   ): { code: string; usedFallback: boolean; matchedCity: boolean } {
     const trimmed = (zipCode || '').trim();
-    if (trimmed) return { code: trimmed, usedFallback: false, matchedCity: false };
+    if (trimmed && this.POSTAL_CODE_FORMAT.test(trimmed)) {
+      return { code: trimmed, usedFallback: false, matchedCity: false };
+    }
     const mapped = this.HAITI_CITY_POSTAL[this.normalizeCityKey(city)];
     return mapped
       ? { code: mapped, usedFallback: true, matchedCity: true }
       : { code: this.DEFAULT_HAITI_POSTAL, usedFallback: true, matchedCity: false };
+  }
+
+  // Symétrique à resolveProviderPostalCode(). Si `state` rempli → gardé tel quel
+  // (trimmé). Sinon déduit le département depuis la ville ; ville inconnue →
+  // DEFAULT_HAITI_DEPARTMENT ("Ouest"). Protège les DEUX chemins KYC (formulaire
+  // maison où state est optionnel, et Sumsub quand addr.state est absent) car
+  // les deux alimentent user.kyc.state, lu ici. BDD jamais modifiée.
+  resolveProviderState(
+    state: string | null | undefined,
+    city: string | null | undefined,
+  ): { value: string; usedFallback: boolean; matchedCity: boolean } {
+    const trimmed = (state || '').trim();
+    if (trimmed) return { value: trimmed, usedFallback: false, matchedCity: false };
+    const mapped = this.HAITI_CITY_DEPARTMENT[this.normalizeCityKey(city)];
+    return mapped
+      ? { value: mapped, usedFallback: true, matchedCity: true }
+      : { value: this.DEFAULT_HAITI_DEPARTMENT, usedFallback: true, matchedCity: false };
   }
 
   // Fee constants
@@ -733,6 +783,17 @@ export class StrowalletService {
     }
     const trimmedPostalCode = postal.code;
 
+    // 30 nov 2026 — même logique que le code postal pour `state` (ZiiroPay
+    // "state field required"). state vide → déduit du département de la ville,
+    // uniquement pour le payload fournisseur. Kyc en BDD jamais modifié.
+    const stateResolved = this.resolveProviderState(user.kyc.state, user.kyc.city);
+    if (stateResolved.usedFallback) {
+      this.logger.warn(
+        `[state-fallback] CREATE: state vide — city="${user.kyc.city ?? ''}" → ${stateResolved.value}` +
+          (stateResolved.matchedCity ? '' : ' (défaut, ville inconnue)'),
+      );
+    }
+
     // Renaissance pricing — detèmine si kliyan an elijib pou kat gratis "manm
     // fondatè" (li te peye ansyen frè KYC a e li pa gen OKENN kat, nenpòt estati,
     // jiska kounye a). San flag la, konpòtman ansyen an rete EGZAKTEMAN menm jan.
@@ -817,7 +878,7 @@ export class StrowalletService {
       dial_code: dialCode,
       line1: (providerLine1 || '').trim(),
       city: providerCity,
-      state: (user.kyc.state || '').trim(),
+      state: stateResolved.value,
       postal_code: trimmedPostalCode,
       country: this.resolveNfcCountry(user.kyc.country),
       // Chan biznis cardkyc egzije (konfime AN LIVE 2 oct 2026) ki Kyc nou an
@@ -1123,6 +1184,16 @@ export class StrowalletService {
       );
     }
 
+    // 30 nov 2026 — même repli `state` que createAndFundCard (state vide →
+    // département déduit de la ville, payload uniquement, BDD non modifiée).
+    const replacementState = this.resolveProviderState(user.kyc?.state, user.kyc?.city);
+    if (replacementState.usedFallback) {
+      this.logger.warn(
+        `[state-fallback] REPLACEMENT: state vide — city="${user.kyc?.city ?? ''}" → ${replacementState.value}` +
+          (replacementState.matchedCity ? '' : ' (défaut, ville inconnue)'),
+      );
+    }
+
     const cardkycParams = {
       first_name: firstName,
       last_name: lastName,
@@ -1139,7 +1210,7 @@ export class StrowalletService {
       dial_code: dialCode,
       line1: providerLine1,
       city: providerCity,
-      state: user.kyc?.state || '',
+      state: replacementState.value,
       postal_code: replacementPostal.code,
       country: this.resolveNfcCountry(user.kyc?.country),
       occupation: 'Business Owner',

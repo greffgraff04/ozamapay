@@ -398,7 +398,10 @@ describe('StrowalletService.createAndFundCard — entegrasyon', () => {
     });
   });
 
-  it('pa krache (TypeError) si Kyc.state null — voye state vid bay founisè a', async () => {
+  // 30 nov 2026 — ancien comportement: state null → state vide envoyé (rejet
+  // "state field required"). Nouveau: state vide → département déduit de la
+  // ville (ici Port-au-Prince → "Ouest"). Kyc en BDD jamais modifié.
+  it('Kyc.state null → envoie le département déduit de la ville (Port-au-Prince → "Ouest")', async () => {
     const user = buildUser({ state: null });
     const fakePrisma = buildFakePrisma(user);
     const service = buildService(fakePrisma);
@@ -413,7 +416,7 @@ describe('StrowalletService.createAndFundCard — entegrasyon', () => {
 
     const cardkycCallArgs = (axios.post as jest.Mock).mock.calls[0];
     const sentPayload = cardkycCallArgs[2]?.params;
-    expect(sentPayload.state).toBe('');
+    expect(sentPayload.state).toBe('Ouest');
   });
 
   it('telefòn Repiblik Dominikèn (10 chif, 829) → dial_code "+1", phone_number san chanjman (reprodiksyon live dieumimaderissaint7@gmail.com)', async () => {
@@ -593,5 +596,93 @@ describe('StrowalletService.resolveProviderPostalCode — repli code postal depu
   it('ville vide + zipCode vide → défaut HT6110', () => {
     expect(service.resolveProviderPostalCode('', '').code).toBe('HT6110');
     expect(service.resolveProviderPostalCode(null, null).code).toBe('HT6110');
+  });
+
+  // 30 nov 2026 — durcissement : un zipCode non vide mais hors format ne doit
+  // plus être envoyé tel quel (rejet "Postal code must be 3 to 12 characters").
+  it('zipCode trop court ("13") → repli ville (Cap-Haïtien → HT1110)', () => {
+    expect(service.resolveProviderPostalCode('13', 'Cap-Haïtien')).toEqual({
+      code: 'HT1110',
+      usedFallback: true,
+      matchedCity: true,
+    });
+  });
+
+  it('zipCode trop court + ville inconnue → défaut HT6110', () => {
+    expect(service.resolveProviderPostalCode('13', 'Villeneuve-Inexistante')).toEqual({
+      code: 'HT6110',
+      usedFallback: true,
+      matchedCity: false,
+    });
+  });
+
+  it('zipCode trop long (>12) → repli ville', () => {
+    expect(service.resolveProviderPostalCode('1234567890123', 'Delmas').code).toBe('HT6120');
+  });
+
+  it('zipCode avec symboles interdits → repli ville', () => {
+    expect(service.resolveProviderPostalCode('HT#6110', 'Delmas').code).toBe('HT6120');
+  });
+
+  it('zipCode valide min (3) et max (12) → gardé tel quel', () => {
+    expect(service.resolveProviderPostalCode('123', 'Delmas')).toEqual({
+      code: '123',
+      usedFallback: false,
+      matchedCity: false,
+    });
+    expect(service.resolveProviderPostalCode('HT 6110-0012', 'Delmas')).toEqual({
+      code: 'HT 6110-0012',
+      usedFallback: false,
+      matchedCity: false,
+    });
+  });
+});
+
+describe('StrowalletService.resolveProviderState — repli département depuis la ville', () => {
+  const service = buildService();
+
+  it('state rempli → gardé tel quel (trimmé), aucun repli', () => {
+    expect(service.resolveProviderState('Nord', 'Cap-Haïtien')).toEqual({
+      value: 'Nord',
+      usedFallback: false,
+      matchedCity: false,
+    });
+    expect(service.resolveProviderState('  Sud  ', 'Les Cayes')).toEqual({
+      value: 'Sud',
+      usedFallback: false,
+      matchedCity: false,
+    });
+  });
+
+  it('state vide + ville connue → département mappé (reproduction bobbs888: Delmas → Ouest)', () => {
+    expect(service.resolveProviderState('', 'Delmas')).toEqual({
+      value: 'Ouest',
+      usedFallback: true,
+      matchedCity: true,
+    });
+  });
+
+  it('insensible à la casse et aux accents', () => {
+    expect(service.resolveProviderState('', 'Cap-Haïtien').value).toBe('Nord');
+    expect(service.resolveProviderState('', 'GONAÏVES').value).toBe('Artibonite');
+    expect(service.resolveProviderState('', 'jacmel').value).toBe('Sud-Est');
+    expect(service.resolveProviderState('', 'Jérémie').value).toBe("Grand'Anse");
+  });
+
+  it('ville avec section communale (chiffres) → match sur le nom (ex: "Delmas 71")', () => {
+    expect(service.resolveProviderState('', 'Delmas 71').value).toBe('Ouest');
+  });
+
+  it('state vide + ville inconnue → défaut "Ouest"', () => {
+    expect(service.resolveProviderState('', 'Villeneuve-Inexistante')).toEqual({
+      value: 'Ouest',
+      usedFallback: true,
+      matchedCity: false,
+    });
+  });
+
+  it('state vide + ville vide/null → défaut "Ouest"', () => {
+    expect(service.resolveProviderState('', '').value).toBe('Ouest');
+    expect(service.resolveProviderState(null, null).value).toBe('Ouest');
   });
 });
