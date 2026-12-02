@@ -9,8 +9,19 @@ module.exports = {
       fontFamily: {
         'space-grotesk': ['var(--font-space-grotesk)', 'sans-serif'],
         'ibm-plex-sans': ['var(--font-ibm-plex-sans)', 'sans-serif'],
+        'satoshi': ['var(--font-satoshi)', 'sans-serif'],
       },
       colors: {
+        // Palette "site" — refonte de la page d'accueil publique (feat/homepage-redesign).
+        // Additive : n'altère aucun jeton existant (ozama/orange/slate conservés).
+        site: {
+          ink: '#1B1F28',        // titres et texte principal
+          muted: '#49546C',      // texte secondaire
+          paper: '#FFFFFF',      // fond
+          line: '#E6E8EC',       // bordures
+          accent: '#E36F11',     // orange OZAMAPAY — couleur d'accent unique
+          accentDark: '#C25C08', // survol
+        },
         ozama: {
           dark: '#0F121E',      // Fond principal
           surface: '#1A1F2E',   // Fond des cartes/inputs
