@@ -152,6 +152,40 @@ export function extractImageRefs(idDocs: any[]): {
   return { idFrontImageId, selfieImageId };
 }
 
+// ── Clé d'idempotence au niveau ÉVÉNEMENT ──────────────────────────────────
+// Pure, testable. Deux webhooks sont le "même événement" seulement si TOUS ces
+// champs coïncident : type + applicantId + reviewAnswer (GREEN/RED) +
+// reviewRejectType + un discriminant temporel/corrélation. Ainsi un GREEN qui
+// suit un RED/RETRY sur le même applicant a TOUJOURS une clé différente (au
+// minimum reviewAnswer change) → il est traité, et le KYC passe APPROVED.
+// Le discriminant préfère correlationId, puis reviewResult.reviewDate, puis
+// createdAtMs — les vrais payloads Sumsub en portent au moins un, ce qui
+// distingue deux tours de revue au même verdict. Absent partout → '' (on
+// retombe alors sur reviewAnswer/rejectType pour différencier).
+export function buildSumsubEventKey(payload: any): string {
+  const type = payload?.type ?? '';
+  const applicantId = payload?.applicantId ?? '';
+  const reviewAnswer = payload?.reviewResult?.reviewAnswer ?? '';
+  const reviewRejectType = payload?.reviewResult?.reviewRejectType ?? '';
+  const discriminator =
+    payload?.correlationId ??
+    payload?.reviewResult?.reviewDate ??
+    (payload?.createdAtMs != null ? String(payload.createdAtMs) : '');
+  return [type, applicantId, reviewAnswer, reviewRejectType, discriminator].join('|');
+}
+
+export type SumsubReviewOutcome =
+  | 'user_not_found'
+  | 'duplicate'
+  | 'approved'
+  | 'rejected'
+  | 'created_approved'
+  | 'sumsub_fetch_failed'
+  | 'incomplete_applicant_data'
+  | 'no_kyc_row'
+  | 'already_approved'
+  | 'noop';
+
 @Injectable()
 export class SumsubService {
   private readonly logger = new Logger('SumsubService');
@@ -447,18 +481,66 @@ export class SumsubService {
   // déjà approuvé). N'ÉCRASE JAMAIS un KYC déjà APPROVED (ancien flux inclus).
   // Utilise EXACTEMENT les mêmes champs que l'approbation existante
   // (Kyc.status + Kyc.reviewedAt) — pas de débit de frais, pas de commission.
-  async processApplicantReviewed(payload: any): Promise<
-    | 'user_not_found'
-    | 'duplicate'
-    | 'approved'
-    | 'rejected'
-    | 'created_approved'
-    | 'sumsub_fetch_failed'
-    | 'incomplete_applicant_data'
-    | 'no_kyc_row'
-    | 'already_approved'
-    | 'noop'
-  > {
+  async processApplicantReviewed(payload: any): Promise<SumsubReviewOutcome> {
+    const eventKey = buildSumsubEventKey(payload);
+
+    // Idempotence au niveau ÉVÉNEMENT : on ne rejoue pas un événement
+    // EXACTEMENT identique déjà traité. Un verdict différent (ex. GREEN après
+    // un RED) a une autre clé → il n'est PAS vu comme doublon et sera traité.
+    // On ne bloque que sur un précédent PROCESSED : un ERROR (échec transitoire)
+    // laisse le retry Sumsub rejouer l'événement.
+    const alreadyProcessed = await this.prisma.sumsubWebhookEvent
+      .findFirst({ where: { eventKey, status: 'PROCESSED' } })
+      .catch(() => null);
+    if (alreadyProcessed) {
+      this.logger.log('Sumsub webhook: événement déjà traité (même eventKey) — doublon ignoré');
+      await this.recordWebhookEvent(payload, eventKey, 'DUPLICATE', 'duplicate');
+      return 'duplicate';
+    }
+
+    const outcome = await this.handleApplicantReviewed(payload);
+    // sumsub_fetch_failed / user_not_found : non terminaux — on journalise en
+    // ERROR pour que le retry Sumsub (même eventKey) soit rejoué, pas bloqué.
+    const status =
+      outcome === 'sumsub_fetch_failed' || outcome === 'user_not_found' ? 'ERROR' : 'PROCESSED';
+    await this.recordWebhookEvent(payload, eventKey, status, outcome);
+    return outcome;
+  }
+
+  // Journalise chaque webhook applicantReviewed reçu (PROCESSED/DUPLICATE/ERROR).
+  // NON BLOQUANT : un échec d'écriture est seulement loggé, il ne jette jamais →
+  // le webhook répond quand même 200. Aucune donnée sensible (ni completion
+  // link, ni token, ni signature) — uniquement des métadonnées de revue.
+  private async recordWebhookEvent(
+    payload: any,
+    eventKey: string,
+    status: 'PROCESSED' | 'DUPLICATE' | 'ERROR',
+    outcome: SumsubReviewOutcome,
+  ): Promise<void> {
+    try {
+      await this.prisma.sumsubWebhookEvent.create({
+        data: {
+          eventKey,
+          applicantId: payload?.applicantId ?? null,
+          externalUserId: payload?.externalUserId ?? null,
+          type: payload?.type ?? null,
+          reviewAnswer: payload?.reviewResult?.reviewAnswer ?? null,
+          reviewRejectType: payload?.reviewResult?.reviewRejectType ?? null,
+          rejectLabels: Array.isArray(payload?.reviewResult?.rejectLabels)
+            ? payload.reviewResult.rejectLabels
+            : [],
+          status,
+          outcome,
+        },
+      });
+    } catch (e: any) {
+      this.logger.error(
+        `Sumsub webhook: échec journalisation SumsubWebhookEvent (non bloquant) — ${e?.message ?? e}`,
+      );
+    }
+  }
+
+  private async handleApplicantReviewed(payload: any): Promise<SumsubReviewOutcome> {
     const externalUserId: string | undefined = payload?.externalUserId;
     const applicantId: string | null = payload?.applicantId ?? null;
     const levelName: string | null = payload?.levelName ?? null;
@@ -486,18 +568,11 @@ export class SumsubService {
       return 'user_not_found';
     }
 
-    // Idempotence : même applicantId + reviewStatus déjà traité → on ne réécrit pas.
-    if (
-      applicantId &&
-      user.sumsubApplicantId === applicantId &&
-      user.sumsubReviewStatus === reviewStatus
-    ) {
-      this.logger.log(
-        `Sumsub webhook: doublon (applicantId/reviewStatus déjà traité) — ignoré`,
-      );
-      return 'duplicate';
-    }
-
+    // L'idempotence est désormais gérée EN AMONT par processApplicantReviewed()
+    // via SumsubWebhookEvent (clé d'événement). L'ancienne déduplication sur
+    // (applicantId + reviewStatus) est supprimée : elle traitait un GREEN
+    // consécutif à un RED comme un doublon (reviewStatus="completed" dans les
+    // deux cas) et laissait le KYC bloqué en PENDING.
     const kyc = user.kyc;
 
     // Marqueur d'idempotence + corrélation du dossier Sumsub. Écrit SEULEMENT

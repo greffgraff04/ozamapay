@@ -495,6 +495,35 @@ model BsicardsWebhookEvent {
   processedAt DateTime @default(now())
 }
 
+// Journal + idempotence des webhooks Sumsub `applicantReviewed`. Avant, la
+// déduplication se faisait sur (applicantId + reviewStatus) stockés sur User,
+// or reviewStatus vaut "completed" aussi bien pour un RED que pour un GREEN
+// ultérieur sur le MÊME applicant → le GREEN après un RED/RETRY était jeté
+// comme doublon (KYC bloqué en PENDING). On déduplique désormais sur une clé
+// d'ÉVÉNEMENT (eventKey = type|applicantId|reviewAnswer|reviewRejectType|
+// correlationId|reviewDate|createdAtMs) : seul l'ÉVÉNEMENT exactement identique
+// est un doublon ; un GREEN après un RED a toujours une clé différente, donc il
+// est traité. status: PROCESSED | DUPLICATE | ERROR (ERROR = retry Sumsub
+// autorisé, non bloquant). Aucune signature/HMAC modifiée — la vérification
+// reste dans SumsubController. Ne touche à AUCUN solde ni transaction.
+model SumsubWebhookEvent {
+  id               String   @id @default(uuid())
+  eventKey         String
+  applicantId      String?
+  externalUserId   String?
+  type             String?
+  reviewAnswer     String?
+  reviewRejectType String?
+  rejectLabels     String[] @default([])
+  status           String
+  outcome          String?
+  createdAt        DateTime @default(now())
+
+  @@index([eventKey])
+  @@index([applicantId])
+  @@index([createdAt])
+}
+
 model CardTransaction {
   id         String              @id @default(uuid())
   userId     String
