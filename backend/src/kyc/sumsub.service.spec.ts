@@ -390,6 +390,9 @@ describe('SumsubService.processApplicantReviewed', () => {
       kyc: { id: 'kyc-1', status: 'PENDING' },
     });
     const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
+    // Alignement document best-effort : si la récupération Sumsub échoue, on
+    // approuve quand même (champs inchangés). Ici on simule cet échec.
+    jest.spyOn(service, 'getApplicant').mockRejectedValue(new Error('no-net'));
     const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
 
     expect(out).toBe('approved');
@@ -516,6 +519,7 @@ describe('SumsubService.processApplicantReviewed', () => {
     const prisma = buildFakePrisma({ user: { id: 'user-1' }, kyc: null });
     const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
     jest.spyOn(service, 'getApplicant').mockResolvedValue(fakeApplicant());
+    jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue([]);
 
     const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
 
@@ -558,6 +562,7 @@ describe('SumsubService.processApplicantReviewed', () => {
     const prisma = buildFakePrisma({ user: { id: 'user-1' }, kyc: null });
     const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
     jest.spyOn(service, 'getApplicant').mockResolvedValue({ info: { firstName: 'Jean' } });
+    jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue([]);
 
     const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
 
@@ -629,78 +634,47 @@ function fakeIdDocs() {
 }
 
 describe('extractImageRefs (liste idDocs)', () => {
-  it('prend le RECTO (1er doc non-SELFIE) et le selfie', () => {
+  it('prend le RECTO (1er doc non-SELFIE), son type et le selfie', () => {
     expect(extractImageRefs(fakeIdDocs())).toEqual({
-      idFrontImageId: '1001', selfieImageId: '2001',
+      idFrontImageId: '1001', idFrontDocType: 'ID_CARD', selfieImageId: '2001',
     });
   });
   it('null quand aucun imageIds', () => {
     expect(extractImageRefs([{ idDocType: 'ID_CARD' }])).toEqual({
-      idFrontImageId: null, selfieImageId: null,
+      idFrontImageId: null, idFrontDocType: null, selfieImageId: null,
     });
   });
   it('tolère un tableau vide / non-tableau', () => {
-    expect(extractImageRefs([])).toEqual({ idFrontImageId: null, selfieImageId: null });
-    expect(extractImageRefs(undefined as any)).toEqual({ idFrontImageId: null, selfieImageId: null });
+    expect(extractImageRefs([])).toEqual({ idFrontImageId: null, idFrontDocType: null, selfieImageId: null });
+    expect(extractImageRefs(undefined as any)).toEqual({ idFrontImageId: null, idFrontDocType: null, selfieImageId: null });
   });
 });
 
-describe('SumsubService.processApplicantReviewed — images pièce/selfie', () => {
-  it('images listées + téléchargées + uploadées → idImage/userPhoto = URL ImageKit', async () => {
-    const prisma = buildFakePrisma({ user: { id: 'user-1' }, kyc: null });
-    const imagekit = { uploadFile: jest.fn()
-      .mockResolvedValueOnce('https://ik.imagekit.io/ozamapay/kyc/id.jpg')
-      .mockResolvedValueOnce('https://ik.imagekit.io/ozamapay/kyc/selfie.jpg') };
-    const service = new SumsubService(prisma as any, imagekit as any, mailOk() as any);
-    jest.spyOn(service, 'getApplicant').mockResolvedValue(fakeApplicant());
-    jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue(fakeIdDocs());
-    const getImg = jest.spyOn(service, 'getIdDocImage').mockResolvedValue(Buffer.from('img'));
-
-    const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
-
-    expect(out).toBe('created_approved');
-    // inspectionId vient du payload webhook ('insp-1'), imageId de la liste idDocs.
-    expect(getImg).toHaveBeenNthCalledWith(1, 'insp-1', '1001'); // recto
-    expect(getImg).toHaveBeenNthCalledWith(2, 'insp-1', '2001'); // selfie
-    expect(imagekit.uploadFile).toHaveBeenCalledTimes(2);
-    expect(prisma.state.kyc.idImage).toBe('https://ik.imagekit.io/ozamapay/kyc/id.jpg');
-    expect(prisma.state.kyc.userPhoto).toBe('https://ik.imagekit.io/ozamapay/kyc/selfie.jpg');
-  });
-
-  it('échec téléchargement Sumsub → garde la référence sumsub:, ligne Kyc créée quand même', async () => {
+describe('SumsubService.processApplicantReviewed — référence image (SANS ImageKit)', () => {
+  it('GREEN sans Kyc → APPROVED, AUCUN ImageKit/téléchargement, référence sumsub: + inspectionId/imageId stockés', async () => {
     const prisma = buildFakePrisma({ user: { id: 'user-1' }, kyc: null });
     const imagekit = { uploadFile: jest.fn() };
     const service = new SumsubService(prisma as any, imagekit as any, mailOk() as any);
     jest.spyOn(service, 'getApplicant').mockResolvedValue(fakeApplicant());
     jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue(fakeIdDocs());
-    jest.spyOn(service, 'getIdDocImage').mockRejectedValue(new Error('404'));
+    const getImg = jest.spyOn(service, 'getIdDocImage');
 
     const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
 
     expect(out).toBe('created_approved');
+    // L'approbation ne télécharge ni n'upload RIEN (plus d'ImageKit).
+    expect(getImg).not.toHaveBeenCalled();
     expect(imagekit.uploadFile).not.toHaveBeenCalled();
+    // idImage/userPhoto restent la référence sumsub ; on stocke seulement la réf.
     expect(prisma.state.kyc.idImage).toBe('sumsub:appl-1');
     expect(prisma.state.kyc.userPhoto).toBe('sumsub:appl-1');
+    expect(prisma.state.kyc.sumsubInspectionId).toBe('insp-1'); // du payload webhook
+    expect(prisma.state.kyc.sumsubImageId).toBe('1001'); // recto de la liste idDocs
   });
 
-  it('échec ImageKit → garde la référence sumsub:, ligne Kyc créée quand même', async () => {
+  it('listage idDocs vide → référence sumsub: conservée, aucun imageId stocké', async () => {
     const prisma = buildFakePrisma({ user: { id: 'user-1' }, kyc: null });
-    const imagekit = { uploadFile: jest.fn().mockRejectedValue(new Error('imagekit down')) };
-    const service = new SumsubService(prisma as any, imagekit as any, mailOk() as any);
-    jest.spyOn(service, 'getApplicant').mockResolvedValue(fakeApplicant());
-    jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue(fakeIdDocs());
-    jest.spyOn(service, 'getIdDocImage').mockResolvedValue(Buffer.from('img'));
-
-    const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
-
-    expect(out).toBe('created_approved');
-    expect(prisma.state.kyc.idImage).toBe('sumsub:appl-1');
-  });
-
-  it('listage idDocs vide (aucune image) → aucun téléchargement, référence sumsub: conservée', async () => {
-    const prisma = buildFakePrisma({ user: { id: 'user-1' }, kyc: null });
-    const imagekit = { uploadFile: jest.fn() };
-    const service = new SumsubService(prisma as any, imagekit as any, mailOk() as any);
+    const service = new SumsubService(prisma as any, { uploadFile: jest.fn() } as any, mailOk() as any);
     jest.spyOn(service, 'getApplicant').mockResolvedValue(fakeApplicant());
     jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue([]);
     const getImg = jest.spyOn(service, 'getIdDocImage');
@@ -709,40 +683,88 @@ describe('SumsubService.processApplicantReviewed — images pièce/selfie', () =
 
     expect(out).toBe('created_approved');
     expect(getImg).not.toHaveBeenCalled();
-    expect(imagekit.uploadFile).not.toHaveBeenCalled();
     expect(prisma.state.kyc.idImage).toBe('sumsub:appl-1');
+    expect(prisma.state.kyc.sumsubImageId).toBeUndefined();
   });
 
-  it('échec listage idDocs → repli sumsub:, ligne Kyc créée quand même', async () => {
+  it('échec listage idDocs → approbation OK, référence sumsub:, aucun imageId', async () => {
     const prisma = buildFakePrisma({ user: { id: 'user-1' }, kyc: null });
-    const imagekit = { uploadFile: jest.fn() };
-    const service = new SumsubService(prisma as any, imagekit as any, mailOk() as any);
+    const service = new SumsubService(prisma as any, { uploadFile: jest.fn() } as any, mailOk() as any);
     jest.spyOn(service, 'getApplicant').mockResolvedValue(fakeApplicant());
     jest.spyOn(service, 'getApplicantIdDocs').mockRejectedValue(new Error('403'));
-    const getImg = jest.spyOn(service, 'getIdDocImage');
 
     const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
 
     expect(out).toBe('created_approved');
-    expect(getImg).not.toHaveBeenCalled();
     expect(prisma.state.kyc.idImage).toBe('sumsub:appl-1');
+    expect(prisma.state.kyc.sumsubImageId).toBeUndefined();
   });
 
-  it('inspectionId absent du webhook → images non téléchargées, repli sumsub:', async () => {
+  it('inspectionId absent du webhook → approbation OK, imageId NON persisté', async () => {
     const prisma = buildFakePrisma({ user: { id: 'user-1' }, kyc: null });
-    const imagekit = { uploadFile: jest.fn() };
-    const service = new SumsubService(prisma as any, imagekit as any, mailOk() as any);
+    const service = new SumsubService(prisma as any, { uploadFile: jest.fn() } as any, mailOk() as any);
     jest.spyOn(service, 'getApplicant').mockResolvedValue(fakeApplicant());
     jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue(fakeIdDocs());
-    const getImg = jest.spyOn(service, 'getIdDocImage');
 
     const payload = reviewedPayload('GREEN');
     delete (payload as any).inspectionId;
     const out = await service.processApplicantReviewed(payload);
 
     expect(out).toBe('created_approved');
-    expect(getImg).not.toHaveBeenCalled();
     expect(prisma.state.kyc.idImage).toBe('sumsub:appl-1');
+    expect(prisma.state.kyc.sumsubInspectionId).toBeUndefined();
+    expect(prisma.state.kyc.sumsubImageId).toBeUndefined();
+  });
+
+  // ── Cas WILLIAMSON : CIN refusée puis passeport approuvé ───────────────────
+  it('GREEN avec Kyc existant (CIN) → aligne idType/idNumber/dob/pays sur le PASSEPORT approuvé + réf image', async () => {
+    const prisma = buildFakePrisma({
+      user: { id: 'user-1', email: 'w@ex.com' },
+      kyc: {
+        id: 'kyc-1',
+        status: 'PENDING', // CIN refusée puis relancée → remise en PENDING
+        idType: 'ID_CARD',
+        idNumber: 'CIN-REJETEE',
+        firstName: 'Williamson',
+        lastName: 'Pierre',
+        idImage: 'https://ik.imagekit.io/ozamapay/kyc/vieille-cin.jpg', // ancienne URL CIN
+      },
+    });
+    const service = new SumsubService(prisma as any, { uploadFile: jest.fn() } as any, mailOk() as any);
+    // L'applicant Sumsub contient DEUX documents : la CIN (refusée) et le
+    // passeport (approuvé). La liste idDocs forApprovedImages ne renvoie que le
+    // passeport → c'est LUI qui doit piloter idType/idNumber.
+    jest.spyOn(service, 'getApplicant').mockResolvedValue({
+      info: {
+        firstName: 'Williamson',
+        lastName: 'Pierre',
+        dob: '1991-02-03',
+        country: 'HTI',
+        phone: '+50911112222',
+        idDocs: [
+          { idDocType: 'ID_CARD', number: 'CIN-REJETEE' },
+          { idDocType: 'PASSPORT', number: 'PP-OK-999' },
+        ],
+      },
+    });
+    jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue([
+      { idDocType: 'PASSPORT', imageIds: [5001] },
+      { idDocType: 'SELFIE', imageIds: [6001] },
+    ]);
+
+    const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
+
+    expect(out).toBe('approved');
+    expect(prisma.state.kyc.status).toBe('APPROVED');
+    // Aligné sur le passeport approuvé (pas la CIN refusée) :
+    expect(prisma.state.kyc.idType).toBe('PASSPORT');
+    expect(prisma.state.kyc.idNumber).toBe('PP-OK-999');
+    expect(prisma.state.kyc.dateOfBirth).toBeInstanceOf(Date);
+    expect(prisma.state.kyc.country).toBe('HTI');
+    // idImage bascule sur la référence sumsub + réf image du passeport stockée :
+    expect(prisma.state.kyc.idImage).toBe('sumsub:appl-1');
+    expect(prisma.state.kyc.sumsubInspectionId).toBe('insp-1');
+    expect(prisma.state.kyc.sumsubImageId).toBe('5001');
   });
 });
 
@@ -768,6 +790,7 @@ describe('SumsubService — email d\'approbation (sendKycApproved)', () => {
     });
     const mail = { sendKycApproved: jest.fn().mockResolvedValue(undefined) };
     const service = new SumsubService(prisma as any, imagekitOk() as any, mail as any);
+    jest.spyOn(service, 'getApplicant').mockRejectedValue(new Error('no-net'));
 
     const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
 

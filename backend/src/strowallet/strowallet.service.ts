@@ -10,6 +10,10 @@ import sharp from 'sharp';
 import type { CardCreationPending } from '@prisma/client';
 import { isStaging } from '../config/app-env';
 import { assertNoRealProviderCallInStaging, mockStrowalletResponse } from '../config/provider-mock';
+// 3 déc 2026 — pièce d'identité Sumsub téléchargée EN MÉMOIRE à la création de
+// carte (plus de stockage ImageKit). On importe des helpers PURS (pas le service
+// NestJS) → aucune dépendance circulaire StrowalletModule ↔ KycModule.
+import { isSumsubImageRef, downloadSumsubIdDocImage } from '../kyc/sumsub-image.util';
 import {
   RENAISSANCE_PRICING_ENABLED,
   CARD_CREATION_FEE_HTG,
@@ -578,9 +582,58 @@ export class StrowalletService {
   private readonly ID_FRONT_IMAGE_RESIZE_WIDTH = 800;
   private readonly ID_FRONT_IMAGE_JPEG_QUALITY = 85;
 
-  private async resolveIdFrontImageBase64(imageUrl: string): Promise<string> {
-    const imageResp = await axios.get(imageUrl, { responseType: 'arraybuffer' });
-    const originalBuffer = Buffer.from(imageResp.data as ArrayBuffer);
+  // 3 déc 2026 — accepte désormais la ligne Kyc (pas seulement l'URL). Deux cas :
+  //  • KYC Sumsub (idImage = `sumsub:{applicantId}`) → télécharge la pièce
+  //    APPROUVÉE EN MÉMOIRE via l'API Sumsub (inspectionId + imageId stockés à
+  //    l'approbation). Aucun stockage. Si Sumsub ne répond pas / référence
+  //    incomplète → échec PROPRE (BadRequest) AVANT tout débit : l'appelant
+  //    (createAndFundCard) débite le wallet APRÈS cet appel.
+  //  • Ancien KYC maison → GET de l'URL ImageKit (comportement inchangé).
+  private async resolveIdFrontImageBase64(
+    kyc:
+      | { idImage?: string | null; sumsubInspectionId?: string | null; sumsubImageId?: string | null }
+      | null
+      | undefined,
+  ): Promise<string> {
+    const originalBuffer = await this.loadIdFrontBuffer(kyc);
+    return this.compressIdFrontImageBase64(originalBuffer);
+  }
+
+  private async loadIdFrontBuffer(
+    kyc:
+      | { idImage?: string | null; sumsubInspectionId?: string | null; sumsubImageId?: string | null }
+      | null
+      | undefined,
+  ): Promise<Buffer> {
+    const idImage = kyc?.idImage || '';
+    if (isSumsubImageRef(idImage)) {
+      const inspectionId = kyc?.sumsubInspectionId;
+      const imageId = kyc?.sumsubImageId;
+      if (!inspectionId || !imageId) {
+        this.logger.error(
+          '[kyc-image] référence vérification incomplète (inspectionId/imageId manquant) — carte refusée AVANT tout débit',
+        );
+        throw new BadRequestException(
+          'Verifikasyon idantite w poko konplètman pare pou kreye kat la. Tanpri kontakte sipò OZAMAPAY.',
+        );
+      }
+      try {
+        return await downloadSumsubIdDocImage(inspectionId, imageId);
+      } catch (e: any) {
+        this.logger.error(
+          `[kyc-image] échec téléchargement photo pièce d'identité — carte refusée AVANT tout débit — ${e?.message ?? e}`,
+        );
+        throw new BadRequestException(
+          'Nou pa ka jwenn foto pyès idantite w kounye a. Tanpri eseye ankò nan kèk minit — anyen pa debite.',
+        );
+      }
+    }
+    // Ancien KYC maison : la pièce est une URL (ImageKit).
+    const imageResp = await axios.get(idImage, { responseType: 'arraybuffer' });
+    return Buffer.from(imageResp.data as ArrayBuffer);
+  }
+
+  private async compressIdFrontImageBase64(originalBuffer: Buffer): Promise<string> {
     const originalBase64 = originalBuffer.toString('base64');
     if (originalBase64.length <= this.ID_FRONT_IMAGE_BASE64_THRESHOLD) {
       return originalBase64;
@@ -850,7 +903,7 @@ export class StrowalletService {
     // 2 oct 2026 — FAZ 0: id_front_image dwe Base64 (pa URL — li ale nan body
     // requête a, wè nfcPost()); konprese sèlman si li depase vrè limit
     // StroWallet la (1MB, wè resolveIdFrontImageBase64()).
-    const idFrontImageBase64 = await this.resolveIdFrontImageBase64(user.kyc.idImage);
+    const idFrontImageBase64 = await this.resolveIdFrontImageBase64(user.kyc);
 
     // 8 oct 2026 — wè sanitizeCityForProvider(): retire chif nan city (rejte pa
     // ZiiroPay), ajoute l nan line1 voye bay founisè a. Kyc.city/line1 stoke nan
@@ -1166,7 +1219,7 @@ export class StrowalletService {
       ? new Date(user.kyc.dateOfBirth).toISOString().slice(0, 10)
       : '1990-01-01';
 
-    const idFrontImageBase64 = await this.resolveIdFrontImageBase64(user.kyc?.idImage || '');
+    const idFrontImageBase64 = await this.resolveIdFrontImageBase64(user.kyc);
 
     // 8 oct 2026 — wè sanitizeCityForProvider() (menm rezon ak createAndFundCard()).
     const { city: providerCity, line1: providerLine1 } = this.sanitizeCityForProvider(

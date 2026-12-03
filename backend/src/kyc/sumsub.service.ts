@@ -64,9 +64,15 @@ export function verifySumsubWebhookSignature(
 // champs d'IDENTITÉ essentiels manquent (on ne crée alors aucune ligne Kyc).
 // phone/adresse: repli sur '' si absents (colonnes NOT NULL). idImage/userPhoto:
 // référence `sumsub:{applicantId}` (les images Sumsub ne sont pas des URLs publiques).
+// `preferredIdDocType` (optionnel) : type du document RÉELLEMENT approuvé
+// (ex. PASSPORT), déterminé via la liste idDocs `forApprovedImages=true`. Quand
+// il est fourni et présent dans les documents du candidat, idType/idNumber sont
+// pris sur CE document (cas Williamson : CIN refusée puis passeport approuvé —
+// sans ça, idDocs[0] pourrait être la CIN refusée). Sinon, repli sur idDocs[0].
 export function extractKycFieldsFromApplicant(
   applicant: any,
   applicantId: string,
+  preferredIdDocType?: string | null,
 ): null | {
   firstName: string;
   lastName: string;
@@ -93,7 +99,15 @@ export function extractKycFieldsFromApplicant(
   const phone = pick('phone') || '';
 
   const idDocs = (info.idDocs?.length ? info.idDocs : fixed.idDocs) || [];
-  const idDoc = idDocs[0] || {};
+  let idDoc = idDocs[0] || {};
+  if (preferredIdDocType) {
+    const match = idDocs.find(
+      (d: any) =>
+        String(d?.idDocType || '').toUpperCase() ===
+        String(preferredIdDocType).toUpperCase(),
+    );
+    if (match) idDoc = match;
+  }
   const idType = idDoc.idDocType || '';
   const idNumber = idDoc.number || '';
 
@@ -135,10 +149,12 @@ export function extractKycFieldsFromApplicant(
 // L'inspectionId (pour le téléchargement) vient du payload webhook, pas d'ici.
 export function extractImageRefs(idDocs: any[]): {
   idFrontImageId: string | null;
+  idFrontDocType: string | null;
   selfieImageId: string | null;
 } {
   const docs = Array.isArray(idDocs) ? idDocs : [];
   let idFrontImageId: string | null = null;
+  let idFrontDocType: string | null = null;
   let selfieImageId: string | null = null;
   for (const d of docs) {
     const ids = Array.isArray(d?.imageIds) ? d.imageIds : [];
@@ -147,9 +163,10 @@ export function extractImageRefs(idDocs: any[]): {
       if (selfieImageId == null) selfieImageId = String(ids[0]);
     } else if (idFrontImageId == null) {
       idFrontImageId = String(ids[0]);
+      idFrontDocType = d?.idDocType ? String(d.idDocType) : null;
     }
   }
-  return { idFrontImageId, selfieImageId };
+  return { idFrontImageId, idFrontDocType, selfieImageId };
 }
 
 // ── Clé d'idempotence au niveau ÉVÉNEMENT ──────────────────────────────────
@@ -192,6 +209,9 @@ export class SumsubService {
 
   constructor(
     private readonly prisma: PrismaService,
+    // 3 déc 2026 — PLUS utilisé par le flux Sumsub (les pièces ne sont plus
+    // poussées sur ImageKit ; elles sont téléchargées en mémoire à la création
+    // de carte). Conservé en injection pour compatibilité DI/tests existants.
     private readonly imagekit: ImageKitService,
     private readonly mailService: MailService,
   ) {}
@@ -452,28 +472,38 @@ export class SumsubService {
     return Buffer.from(arrayBuf);
   }
 
-  // Télécharge une image Sumsub et la pousse sur ImageKit (même mécanisme que
-  // l'upload KYC existant). Retourne l'URL ImageKit, ou null si échec
-  // (téléchargement OU upload) — jamais d'exception propagée.
-  private async fetchAndStoreSumsubImage(
-    inspectionId: string,
-    imageId: string,
-    fileName: string,
-  ): Promise<string | null> {
+  // 3 déc 2026 — Décision CEO : on ne télécharge PLUS les pièces vers ImageKit à
+  // l'approbation. On liste seulement les images APPROUVÉES (endpoint idDocs) pour
+  // en extraire la référence (imageId du recto + type de document approuvé).
+  // L'image elle-même est téléchargée en mémoire à la création de carte. Best
+  // effort : un échec de listage NE bloque JAMAIS l'approbation (retourne des
+  // références nulles, et on log un diagnostic SANS donnée personnelle).
+  private async resolveApprovedImageRef(applicantId: string): Promise<{
+    idFrontImageId: string | null;
+    idFrontDocType: string | null;
+    selfieImageId: string | null;
+  }> {
+    let idDocs: any[] = [];
     try {
-      const buffer = await this.getIdDocImage(inspectionId, imageId);
-      // ImageKitService.uploadFile lit seulement file.buffer et file.originalname.
-      const url = await this.imagekit.uploadFile(
-        { buffer, originalname: fileName, mimetype: 'image/jpeg' } as any,
-        'kyc',
-      );
-      return url;
+      idDocs = await this.getApplicantIdDocs(applicantId);
     } catch (e: any) {
-      this.logger.error(
-        `Sumsub: échec récupération/upload image (${fileName}) — repli référence sumsub: ${e?.message ?? e}`,
-      );
-      return null;
+      this.logger.error(`Sumsub: échec listage idDocs — repli sans référence image: ${e?.message ?? e}`);
     }
+    // Diagnostic PERMANENT, SANS donnée personnelle : nb de documents, leurs
+    // idDocType, et le nombre d'imageIds par document.
+    this.logger.log(
+      `Sumsub idDocs: ${idDocs.length} document(s)` +
+        (idDocs.length
+          ? ' — ' +
+            idDocs
+              .map(
+                (d: any, i: number) =>
+                  `#${i} type=${d?.idDocType ?? '?'} images=${Array.isArray(d?.imageIds) ? d.imageIds.length : 0}`,
+              )
+              .join(' | ')
+          : ''),
+    );
+    return extractImageRefs(idDocs);
   }
 
   // ── Traitement d'un webhook Sumsub `applicantReviewed` ─────────────────────
@@ -597,11 +627,46 @@ export class SumsubService {
           await persistMeta();
           return 'already_approved';
         }
+        // Alignement BEST-EFFORT sur le document APPROUVÉ (cas Williamson : CIN
+        // refusée puis passeport approuvé → idType/idNumber/dateOfBirth/pays
+        // doivent refléter le passeport). On enregistre aussi la référence image
+        // (inspectionId + imageId) et on bascule idImage sur `sumsub:` pour que
+        // la carte télécharge le BON document. L'approbation ne DOIT JAMAIS
+        // échouer : toute erreur Sumsub est avalée → on approuve quand même.
+        let align: Record<string, any> = {};
+        if (applicantId) {
+          try {
+            const applicant = await this.getApplicant(applicantId);
+            const refs = await this.resolveApprovedImageRef(applicantId);
+            const f = extractKycFieldsFromApplicant(applicant, applicantId, refs.idFrontDocType);
+            if (f && inspectionId && refs.idFrontImageId) {
+              align = {
+                idType: f.idType,
+                idNumber: f.idNumber,
+                dateOfBirth: f.dateOfBirth,
+                country: f.country,
+                idImage: `sumsub:${applicantId}`,
+                sumsubInspectionId: inspectionId,
+                sumsubImageId: refs.idFrontImageId,
+              };
+            } else {
+              this.logger.warn(
+                'Sumsub GREEN (Kyc existant): alignement document impossible (données/imageId/inspectionId manquants) — approbation seule, champs inchangés',
+              );
+            }
+          } catch (e: any) {
+            this.logger.error(
+              `Sumsub GREEN (Kyc existant): échec récupération pour alignement — approbation seule — ${e?.message ?? e}`,
+            );
+          }
+        }
         await this.prisma.kyc.update({
           where: { id: kyc.id },
-          data: { status: 'APPROVED', reviewedAt: new Date() },
+          data: { status: 'APPROVED', reviewedAt: new Date(), ...align },
         });
-        this.logger.log(`Sumsub GREEN: KYC approuvé (kycId=${kyc.id})`);
+        this.logger.log(
+          `Sumsub GREEN: KYC approuvé (kycId=${kyc.id})${Object.keys(align).length ? ' + document aligné' : ''}`,
+        );
         await persistMeta();
         // Nouvelle approbation (le KYC vient de passer de non-APPROVED à APPROVED).
         await this.sendApprovalEmailSafe(user.email, kyc.firstName, kyc.lastName);
@@ -625,7 +690,11 @@ export class SumsubService {
         );
         return 'sumsub_fetch_failed';
       }
-      const fields = extractKycFieldsFromApplicant(applicant, applicantId);
+      // Référence image du document APPROUVÉ (type → sélection du bon document
+      // pour idType/idNumber). AUCUN téléchargement/upload ici.
+      const refs = await this.resolveApprovedImageRef(applicantId);
+
+      const fields = extractKycFieldsFromApplicant(applicant, applicantId, refs.idFrontDocType);
       if (!fields) {
         this.logger.warn(
           'Sumsub GREEN: données applicant incomplètes (identité/document) — aucune ligne Kyc créée',
@@ -634,53 +703,21 @@ export class SumsubService {
         return 'incomplete_applicant_data';
       }
 
-      // Images : liste via l'endpoint idDocs dédié (download via inspections).
-      // On remplace la référence `sumsub:` par une vraie URL ImageKit. En cas
-      // d'échec (listage/téléchargement/upload), on GARDE la référence `sumsub:`
-      // et on crée quand même la ligne Kyc — jamais de blocage.
-      let idDocs: any[] = [];
-      try {
-        idDocs = await this.getApplicantIdDocs(applicantId);
-      } catch (e: any) {
-        this.logger.error(`Sumsub: échec listage idDocs — repli sumsub: ${e?.message ?? e}`);
-      }
-      // Diagnostic PERMANENT, SANS donnée personnelle : nb de documents, leurs
-      // idDocType, et le nombre d'imageIds par document.
-      this.logger.log(
-        `Sumsub idDocs: ${idDocs.length} document(s)` +
-          (idDocs.length
-            ? ' — ' +
-              idDocs
-                .map(
-                  (d: any, i: number) =>
-                    `#${i} type=${d?.idDocType ?? '?'} images=${Array.isArray(d?.imageIds) ? d.imageIds.length : 0}`,
-                )
-                .join(' | ')
-            : ''),
-      );
-
-      const refs = extractImageRefs(idDocs);
-      if (!inspectionId && (refs.idFrontImageId || refs.selfieImageId)) {
+      // 3 déc 2026 — on n'uploade PLUS vers ImageKit. idImage/userPhoto restent la
+      // référence `sumsub:{applicantId}` (voir extractKycFieldsFromApplicant) et on
+      // persiste inspectionId + imageId du recto approuvé pour un téléchargement
+      // en mémoire à la création de carte. Si l'inspectionId manque ou qu'aucune
+      // image n'est listée, la référence reste nulle — l'approbation réussit
+      // quand même (le cas échéant la carte échouera proprement plus tard).
+      if (!inspectionId && refs.idFrontImageId) {
         this.logger.warn(
-          'Sumsub: inspectionId absent du webhook — images non téléchargées, repli sumsub:',
+          'Sumsub: inspectionId absent du webhook — imageId non persisté (carte devra être reprise)',
         );
       }
-      if (inspectionId && refs.idFrontImageId) {
-        const url = await this.fetchAndStoreSumsubImage(
-          inspectionId,
-          refs.idFrontImageId,
-          `sumsub-${applicantId}-id-front.jpg`,
-        );
-        if (url) fields.idImage = url;
-      }
-      if (inspectionId && refs.selfieImageId) {
-        const url = await this.fetchAndStoreSumsubImage(
-          inspectionId,
-          refs.selfieImageId,
-          `sumsub-${applicantId}-selfie.jpg`,
-        );
-        if (url) fields.userPhoto = url;
-      }
+      const imageRefData =
+        inspectionId && refs.idFrontImageId
+          ? { sumsubInspectionId: inspectionId, sumsubImageId: refs.idFrontImageId }
+          : {};
 
       const created = await this.prisma.kyc.create({
         data: {
@@ -688,6 +725,7 @@ export class SumsubService {
           status: 'APPROVED',
           reviewedAt: new Date(),
           ...fields,
+          ...imageRefData,
         },
       });
       this.logger.log(`Sumsub GREEN: ligne Kyc créée + APPROVED (kycId=${created.id})`);
