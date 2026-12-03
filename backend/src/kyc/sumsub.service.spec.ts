@@ -5,6 +5,7 @@ import {
   isSumsubEnabled,
   extractKycFieldsFromApplicant,
   extractImageRefs,
+  buildSumsubEventKey,
 } from './sumsub.service';
 
 // ImageKit factice par défaut (upload réussit). Les tests d'images le remplacent.
@@ -285,9 +286,10 @@ describe('SumsubService.generateWebSdkLink — KYC REJECTED → PENDING', () => 
 // ── Webhook applicantReviewed → mise à jour statut KYC ───────────────────────
 // Fake Prisma en mémoire, miroir exact des appels de processApplicantReviewed.
 function buildFakePrisma(seed: { user?: any; kyc?: any } = {}) {
-  const state = {
+  const state: any = {
     user: seed.user ? { ...seed.user } : null,
     kyc: seed.kyc ? { ...seed.kyc } : null,
+    events: [] as any[], // lignes SumsubWebhookEvent créées
   };
   return {
     state,
@@ -311,6 +313,24 @@ function buildFakePrisma(seed: { user?: any; kyc?: any } = {}) {
         return state.kyc;
       }),
     },
+    // Journal + idempotence d'événement. findFirst applique le filtre
+    // { eventKey, status } comme Postgres ; create empile une ligne.
+    sumsubWebhookEvent: {
+      findFirst: jest.fn(async ({ where }: any) => {
+        return (
+          state.events.find(
+            (e: any) =>
+              (where.eventKey === undefined || e.eventKey === where.eventKey) &&
+              (where.status === undefined || e.status === where.status),
+          ) ?? null
+        );
+      }),
+      create: jest.fn(async ({ data }: any) => {
+        const row = { id: `evt-${state.events.length + 1}`, createdAt: new Date(), ...data };
+        state.events.push(row);
+        return row;
+      }),
+    },
   };
 }
 
@@ -330,7 +350,7 @@ function fakeApplicant(overrides: any = {}) {
   };
 }
 
-function reviewedPayload(answer: string, extra: any = {}) {
+function reviewedPayload(answer: string, extra: any = {}, top: any = {}) {
   return {
     type: 'applicantReviewed',
     applicantId: 'appl-1',
@@ -339,8 +359,29 @@ function reviewedPayload(answer: string, extra: any = {}) {
     reviewStatus: 'completed',
     externalUserId: 'user-1',
     reviewResult: { reviewAnswer: answer, ...extra },
+    ...top,
   };
 }
+
+describe('buildSumsubEventKey', () => {
+  it('RED et GREEN sur le même applicant → clés DIFFÉRENTES (le GREEN n’est pas un doublon)', () => {
+    const red = buildSumsubEventKey(reviewedPayload('RED', { reviewRejectType: 'RETRY' }, { createdAtMs: 1 }));
+    const green = buildSumsubEventKey(reviewedPayload('GREEN', {}, { createdAtMs: 2 }));
+    expect(red).not.toBe(green);
+  });
+
+  it('événement identique → clé identique (doublon détectable)', () => {
+    const p = reviewedPayload('GREEN', {}, { createdAtMs: 123 });
+    expect(buildSumsubEventKey(p)).toBe(buildSumsubEventKey({ ...p }));
+  });
+
+  it('préfère correlationId, puis reviewDate, puis createdAtMs comme discriminant', () => {
+    const withCorr = buildSumsubEventKey(reviewedPayload('GREEN', {}, { correlationId: 'corr-1', createdAtMs: 9 }));
+    expect(withCorr.endsWith('|corr-1')).toBe(true);
+    const withDate = buildSumsubEventKey(reviewedPayload('GREEN', { reviewDate: '2026-12-03 10:00:00' }, { createdAtMs: 9 }));
+    expect(withDate.endsWith('|2026-12-03 10:00:00')).toBe(true);
+  });
+});
 
 describe('SumsubService.processApplicantReviewed', () => {
   it('GREEN → marque Kyc APPROVED + reviewedAt, enregistre applicantId/level sur user', async () => {
@@ -385,22 +426,64 @@ describe('SumsubService.processApplicantReviewed', () => {
     expect(prisma.kyc.update).not.toHaveBeenCalled();
   });
 
-  it('doublon (même applicantId + reviewStatus déjà traité) → pas de réécriture', async () => {
+  it('MÊME événement envoyé 2 fois → traité une seule fois (2e = duplicate)', async () => {
     const prisma = buildFakePrisma({
-      user: {
-        id: 'user-1',
-        sumsubApplicantId: 'appl-1',
-        sumsubReviewStatus: 'completed',
-      },
+      user: { id: 'user-1' },
       kyc: { id: 'kyc-1', status: 'PENDING' },
     });
     const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
-    const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
+    const payload = reviewedPayload('GREEN', {}, { createdAtMs: 1796300000000 });
 
-    expect(out).toBe('duplicate');
-    expect(prisma.user.update).not.toHaveBeenCalled();
-    expect(prisma.kyc.update).not.toHaveBeenCalled();
-    expect(prisma.state.kyc.status).toBe('PENDING');
+    const first = await service.processApplicantReviewed(payload);
+    const second = await service.processApplicantReviewed(payload);
+
+    expect(first).toBe('approved');
+    expect(second).toBe('duplicate');
+    // Le KYC n'est mis à jour qu'UNE fois (1er traitement), pas au doublon.
+    expect(prisma.kyc.update).toHaveBeenCalledTimes(1);
+    expect(prisma.state.kyc.status).toBe('APPROVED');
+    // Journalisé : 1 PROCESSED + 1 DUPLICATE.
+    expect(prisma.state.events.map((e: any) => e.status)).toEqual(['PROCESSED', 'DUPLICATE']);
+  });
+
+  it('BUG CORRIGÉ : RED/RETRY puis GREEN (même applicant) → KYC APPROVED', async () => {
+    const prisma = buildFakePrisma({
+      user: { id: 'user-1' },
+      kyc: { id: 'kyc-1', status: 'PENDING' },
+    });
+    const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
+
+    // 1er tour : RED/RETRY → REJECTED
+    const red = await service.processApplicantReviewed(
+      reviewedPayload('RED', { reviewRejectType: 'RETRY', rejectLabels: ['SCREENSHOTS'] }, { createdAtMs: 1796200000000 }),
+    );
+    expect(red).toBe('rejected');
+    expect(prisma.state.kyc.status).toBe('REJECTED');
+
+    // 2e tour : GREEN (nouvelle revue, même applicantId) — NE DOIT PAS être
+    // vu comme doublon → doit passer APPROVED (régression historique).
+    const green = await service.processApplicantReviewed(
+      reviewedPayload('GREEN', {}, { createdAtMs: 1796300000000 }),
+    );
+    expect(green).toBe('approved');
+    expect(prisma.state.kyc.status).toBe('APPROVED');
+    expect(prisma.state.kyc.reviewedAt).toBeInstanceOf(Date);
+  });
+
+  it('RED FINAL → REJECTED (avec reviewRejectType + labels)', async () => {
+    const prisma = buildFakePrisma({
+      user: { id: 'user-1' },
+      kyc: { id: 'kyc-1', status: 'PENDING' },
+    });
+    const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
+    const out = await service.processApplicantReviewed(
+      reviewedPayload('RED', { reviewRejectType: 'FINAL', rejectLabels: ['FORGERY'] }, { createdAtMs: 1796400000000 }),
+    );
+
+    expect(out).toBe('rejected');
+    expect(prisma.state.kyc.status).toBe('REJECTED');
+    expect(prisma.state.kyc.sumsubReviewRejectType).toBe('FINAL');
+    expect(prisma.state.kyc.sumsubRejectLabels).toEqual(['FORGERY']);
   });
 
   it('KYC déjà APPROVED (ancien flux) → GREEN ne réécrit pas', async () => {
@@ -707,18 +790,22 @@ describe('SumsubService — email d\'approbation (sendKycApproved)', () => {
     expect(mail.sendKycApproved).not.toHaveBeenCalled();
   });
 
-  it('DOUBLON (même applicantId + reviewStatus) → aucun email (requirement 2)', async () => {
+  it('DOUBLON (même événement rejoué) → pas de 2e email (requirement 2)', async () => {
     const prisma = buildFakePrisma({
-      user: { id: 'user-1', email: 'c@ex.com', sumsubApplicantId: 'appl-1', sumsubReviewStatus: 'completed' },
+      user: { id: 'user-1', email: 'c@ex.com' },
       kyc: { id: 'kyc-1', status: 'PENDING', firstName: 'A', lastName: 'B' },
     });
     const mail = { sendKycApproved: jest.fn().mockResolvedValue(undefined) };
     const service = new SumsubService(prisma as any, imagekitOk() as any, mail as any);
+    const payload = reviewedPayload('GREEN', {}, { createdAtMs: 1796300000000 });
 
-    const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
+    const first = await service.processApplicantReviewed(payload);
+    const second = await service.processApplicantReviewed(payload);
 
-    expect(out).toBe('duplicate');
-    expect(mail.sendKycApproved).not.toHaveBeenCalled();
+    expect(first).toBe('approved');
+    expect(second).toBe('duplicate');
+    // L'email d'approbation n'est envoyé qu'au 1er traitement, jamais au doublon.
+    expect(mail.sendKycApproved).toHaveBeenCalledTimes(1);
   });
 
   it('échec d\'envoi email → NON bloquant: KYC reste créé/approuvé, pas d\'exception (requirement 1)', async () => {
