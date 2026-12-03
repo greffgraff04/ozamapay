@@ -309,6 +309,14 @@ model Kyc {
   // Sumsub (derrière flag) — détails de rejet quand reviewAnswer=RED. Vide sinon.
   sumsubReviewRejectType String?
   sumsubRejectLabels     String[]  @default([])
+  // 3 déc 2026 — Décision CEO : on ne stocke plus les pièces d'identité Sumsub
+  // sur ImageKit. À l'approbation (webhook GREEN) on n'enregistre QUE la
+  // référence du document APPROUVÉ : inspectionId + imageId (idImage reste
+  // `sumsub:{applicantId}`). L'image est téléchargée en mémoire AU MOMENT de
+  // créer la carte (voir StrowalletService.resolveIdFrontImageBase64). NULL pour
+  // tout KYC maison (ancien flux) — comportement URL ImageKit inchangé.
+  sumsubInspectionId     String?
+  sumsubImageId          String?
   agent       Agent?    @relation(fields: [agentId], references: [id])
   user        User      @relation(fields: [userId], references: [id])
 
