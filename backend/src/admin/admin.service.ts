@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, NotFoundException, UnauthorizedException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { Cron } from '@nestjs/schedule';
 import { randomUUID } from 'crypto';
@@ -405,10 +405,19 @@ export class AdminService {
     });
   }
 
-  async approveLiquidityRequest(id: string, adminNote?: string) {
+  async approveLiquidityRequest(id: string, adminNote?: string, approverUserId?: string) {
+    // Odit sekirite n°10 — idantite moun k ap apwouve a obligatwa.
+    if (!approverUserId) throw new ForbiddenException('Aksè refize — Admin sèlman');
     return this.prisma.$transaction(async (tx) => {
-      const req = await tx.liquidityRequest.findUnique({ where: { id } });
+      const req = await tx.liquidityRequest.findUnique({
+        where: { id },
+        include: { agent: { select: { userId: true } } },
+      });
       if (!req) throw new NotFoundException('Demand likidite a pa jwenn');
+      // Yon admin pa ka apwouve yon demand li menm te fè (kont ajan pa l).
+      if (req.agent?.userId === String(approverUserId)) {
+        throw new ForbiddenException('Ou pa ka apwouve pwòp demand likidite pa w');
+      }
       if (req.status !== 'PENDING') throw new BadRequestException('Demand sa a trete deja');
 
       const agentWallet = await tx.agentWallet.findUnique({ where: { agentId: req.agentId } });

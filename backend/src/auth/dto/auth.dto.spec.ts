@@ -35,11 +35,24 @@ describe('ForgotPasswordDto (/auth/forgot-password)', () => {
 });
 
 describe('ResetPasswordDto (/auth/reset-password)', () => {
+  // Kòd reset reyèl = randomBytes(32).toString('hex') → 64 karaktè hex.
+  const RESET_TOKEN = '0123456789abcdef'.repeat(4);
+
   it('aksepte yon payload valid', () =>
-    expectValid(ResetPasswordDto, { token: 'abc123', newPassword: 'secret1' }));
+    expectValid(ResetPasswordDto, { token: RESET_TOKEN, newPassword: 'secret1' }));
 
   it('rejte yon modpas twò kout', () =>
-    expectInvalid(ResetPasswordDto, { token: 'abc123', newPassword: 'ab' }));
+    expectInvalid(ResetPasswordDto, { token: RESET_TOKEN, newPassword: 'ab' }));
+
+  // Odit sekirite n°3
+  it('rejte yon token ki pa 64 karaktè hex', () =>
+    expectInvalid(ResetPasswordDto, { token: 'abc123', newPassword: 'secret1' }));
+
+  it('rejte yon token objè ({not: ""})', () =>
+    expectInvalid(ResetPasswordDto, { token: { not: '' }, newPassword: 'secret1' }));
+
+  it('rejte yon email ki pa koresponn ak fòma email', () =>
+    expectInvalid(ResetPasswordDto, { token: RESET_TOKEN, newPassword: 'secret1', email: 'pa-imel' }));
 });
 
 describe('Enable2FADto (/auth/2fa/enable)', () => {

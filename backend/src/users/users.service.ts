@@ -1,9 +1,17 @@
-import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException, GoneException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { OtpService } from '../auth/otp.service';
 import * as bcrypt from 'bcrypt';
 
 const EMAIL_FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// 04/12/2026 — Odit sekirite n°1 : POST /user/agent/topup te pèmèt yon ajan
+// kredite pwòp bous ajan li SAN peye. Wout la FÈMEN pa defo (410). Re-louvri
+// SÈLMAN si AGENT_SELF_TOPUP_ENABLED vaut egzakteman "true". Kòd la rete.
+export const AGENT_SELF_TOPUP_CLOSED_MESSAGE = 'Fonksyon sa a fèmen';
+export function isAgentSelfTopupEnabled(): boolean {
+  return process.env.AGENT_SELF_TOPUP_ENABLED === 'true';
+}
 
 @Injectable()
 export class UserService {
@@ -91,6 +99,9 @@ export class UserService {
    * Ogmante balans ki nan AgentWallet la dirèkteman san pran okenn frè
    */
   async agentSelfTopup(userId: any, amount: number) {
+    if (!isAgentSelfTopupEnabled()) {
+      throw new GoneException(AGENT_SELF_TOPUP_CLOSED_MESSAGE);
+    }
     const stringUserId = String(userId);
     const topupAmount = Number(amount);
 

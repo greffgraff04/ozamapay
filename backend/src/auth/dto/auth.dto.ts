@@ -13,6 +13,7 @@ import {
   IsNotEmpty,
   Matches,
   MinLength,
+  MaxLength,
   IsOptional,
   IsString,
   ValidateNested,
@@ -61,15 +62,22 @@ export class ForgotPasswordDto {
 }
 
 export class ResetPasswordDto {
+  // Odit sekirite n°3 — AuthService.resetPassword revalide TOUT sa yo li menm
+  // (endepandan de VALIDATION_MODE) ; DTO a se premye filtraj la sèlman.
   @IsString()
   @IsNotEmpty()
+  @Matches(/^\s*[0-9a-fA-F]{64}\s*$/, { message: 'token envalid' })
   token: string;
 
-  // AuthService.resetPassword deja revalide longè 6 karaktè minimòm kòm
-  // dezyèm kouch defans — DTO a se premye filtraj la.
   @IsString()
   @MinLength(6)
+  @MaxLength(128)
   newPassword: string;
+
+  // Opsyonèl (webapp/app aktyèl yo pa voye l) ; si prezan, dwe koresponn ak kont lan.
+  @IsOptional()
+  @IsEmail()
+  email?: string;
 }
 
 export class Enable2FADto {

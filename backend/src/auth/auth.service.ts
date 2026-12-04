@@ -49,6 +49,11 @@ export interface DeviceInfo {
   userAgent?: string;
 }
 
+// Odit sekirite n°3 — fòma kòd reset (randomBytes(32).toString('hex')).
+const RESET_TOKEN_FORMAT = /^[0-9a-f]{64}$/;
+const RESET_PASSWORD_MAX_LENGTH = 128;
+const RESET_EMAIL_FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -1038,33 +1043,73 @@ export class AuthService {
   // RESET PASSWORD
   // =========================
 
-  async resetPassword(token: string, newPassword: string) {
-    if (!token || !newPassword) {
+  // Odit sekirite n°3 (04/12/2026) — validasyon STRIK e eksplisit, endepandan
+  // de VALIDATION_MODE (pipe global la ka an mòd "log" e pa bloke anyen) :
+  //  - token : OBLIGATWA, yon STRING 64 karaktè ekza (hex) — yon objè tankou
+  //    {"not": ""} pa janm rive nan Prisma ankò ;
+  //  - newPassword : string, 6 a 128 karaktè ;
+  //  - email (opsyonèl, kliyan aktyèl yo pa voye l) : si prezan, dwe yon email
+  //    valid E koresponn ak kont token an — sinon menm erè jenerik la.
+  // Kòd la ekspire (resetPasswordExpires, 1 è) e se pou YON SÈL itilizasyon :
+  // konsomasyon an atomik (updateMany kondisyonèl sou token + ekspirasyon),
+  // donk de demann paralèl ak menm kòd la pa ka toude reyisi.
+  async resetPassword(token: unknown, newPassword: unknown, email?: unknown) {
+    if (token === undefined || token === null || token === '' || !newPassword) {
       throw new BadRequestException('Token ak nouvo modpas obligatwa');
+    }
+    if (typeof token !== 'string' || typeof newPassword !== 'string') {
+      throw new BadRequestException('Token la pa valid');
+    }
+    const normalizedToken = token.trim().toLowerCase();
+    if (!RESET_TOKEN_FORMAT.test(normalizedToken)) {
+      throw new BadRequestException('Token la pa valid');
     }
     if (newPassword.length < 6) {
       throw new BadRequestException('Modpas la dwe gen minimum 6 karaktè');
     }
+    if (newPassword.length > RESET_PASSWORD_MAX_LENGTH) {
+      throw new BadRequestException(`Modpas la dwe gen maksimòm ${RESET_PASSWORD_MAX_LENGTH} karaktè`);
+    }
+    let normalizedEmail: string | null = null;
+    if (email !== undefined && email !== null && email !== '') {
+      if (typeof email !== 'string' || !RESET_EMAIL_FORMAT.test(email.trim()) || email.length > 254) {
+        throw new BadRequestException('Token la pa valid');
+      }
+      normalizedEmail = email.trim().toLowerCase();
+    }
 
     const user = await this.prisma.user.findFirst({
-      where: { resetPasswordToken: token },
+      where: { resetPasswordToken: normalizedToken },
     });
 
     if (!user) throw new BadRequestException('Token la pa valid');
+    if (normalizedEmail !== null && user.email.toLowerCase() !== normalizedEmail) {
+      throw new BadRequestException('Token la pa valid');
+    }
     if (!user.resetPasswordExpires || user.resetPasswordExpires < new Date()) {
       throw new BadRequestException('Token la ekspire. Mande yon nouvo lyen reset.');
     }
 
     const hashed = await bcrypt.hash(newPassword, 10);
 
-    await this.prisma.user.update({
-      where: { id: user.id },
+    // Konsomasyon atomik — siksè SÈLMAN si token an toujou la e pa ekspire
+    // nan moman UPDATE la (yon sèl itilizasyon, menm an konkirans).
+    const consumed = await this.prisma.user.updateMany({
+      where: {
+        id: user.id,
+        resetPasswordToken: normalizedToken,
+        resetPasswordExpires: { gt: new Date() },
+      },
       data: {
         password: hashed,
         resetPasswordToken: null,
         resetPasswordExpires: null,
       },
     });
+
+    if (consumed.count !== 1) {
+      throw new BadRequestException('Token la pa valid');
+    }
 
     return { message: 'Modpas ou chanje avèk siksè. Ou ka konekte kounye a.' };
   }

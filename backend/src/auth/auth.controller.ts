@@ -212,7 +212,7 @@ export class AuthController {
   @Post('reset-password')
   @Throttle({ short: { limit: 5, ttl: 60000 } })
   resetPassword(@Body() dto: ResetPasswordDto) {
-    return this.authService.resetPassword(dto.token, dto.newPassword);
+    return this.authService.resetPassword(dto.token, dto.newPassword, dto.email);
   }
 
   // =========================

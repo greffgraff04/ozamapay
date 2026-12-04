@@ -14,6 +14,7 @@ import {
 
 import { PrismaService } from '../prisma/prisma.service';
 import { TokenBlacklistService } from './token-blacklist.service';
+import { isTemporaryTokenPayload } from './token-kind';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -44,6 +45,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     sid?: string;
     exp: number;
   }) {
+    // Odit sekirite n°2 — yon jeton tanporè (2FA / OTP / "pending") pa janm
+    // yon jeton konplè. Refize l AVAN nenpòt lekti baz.
+    if (isTemporaryTokenPayload(payload)) {
+      throw new UnauthorizedException('Token pa valid');
+    }
+
     if (payload.jti && (await this.tokenBlacklist.has(payload.jti))) {
       throw new UnauthorizedException('Token révoqué');
     }
