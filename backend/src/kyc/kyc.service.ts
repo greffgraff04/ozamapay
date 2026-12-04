@@ -2,6 +2,7 @@ import {
   Injectable,
   BadRequestException,
   ForbiddenException,
+  GoneException,
   NotFoundException,
 } from '@nestjs/common';
 
@@ -9,6 +10,23 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateKycDto, UpdateAddressDto } from './dto/kyc.dto';
 import { COMMISSION_AGENT_KYC } from '../common/constants';
 import { StrowalletService } from '../strowallet/strowallet.service';
+
+// 03/12/2026 — Ansyen fòmilè KYC maison (POST /kyc/submit) FÈMEN sou sèvè a.
+// Nouvo verifikasyon idantite nan app la (parcours séparé) pa afekte.
+// Pa defo (varyab absan) = FÈMEN. Re-louvri SÈLMAN si LEGACY_KYC_SUBMIT_ENABLED
+// vo egzakteman "true". Pa depann de SUMSUB_ENABLED. Wout la ak kòd la rete.
+export const LEGACY_KYC_CLOSED_MESSAGE =
+  'Ansyen verifikasyon an fèmen — fè nouvo verifikasyon idantite nan app la';
+
+export function isLegacyKycSubmitEnabled(): boolean {
+  return process.env.LEGACY_KYC_SUBMIT_ENABLED === 'true';
+}
+
+export function assertLegacyKycSubmitOpen(): void {
+  if (!isLegacyKycSubmitEnabled()) {
+    throw new GoneException(LEGACY_KYC_CLOSED_MESSAGE);
+  }
+}
 
 @Injectable()
 export class KycService {
@@ -33,6 +51,9 @@ export class KycService {
     userId: string,
     dto: CreateKycDto,
   ) {
+    // Fèmen anvan NENPÒT lekti/ekriti (gade assertLegacyKycSubmitOpen).
+    assertLegacyKycSubmitOpen();
+
     if (!dto) {
       throw new BadRequestException(
         'Done KYC yo pa rive nan backend la',
