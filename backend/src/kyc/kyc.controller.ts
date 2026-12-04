@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
-import { KycService } from './kyc.service';
+import { KycService, assertLegacyKycSubmitOpen } from './kyc.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { KycApprovedGuard } from './kyc-approved.guard';
 import { ReviewAccountBlockGuard } from '../common/review-account/review-account-block.guard';
@@ -63,6 +63,9 @@ export class KycController {
     },
     @Body() body: any,
   ) {
+    // 03/12/2026 — refize ANVAN upload ImageKit yo (410 si ansyen fòmilè fèmen).
+    assertLegacyKycSubmitOpen();
+
     const parsedData = JSON.parse(body.additionalData);
 
     const idImageUrl = files.idCardFile?.[0]
