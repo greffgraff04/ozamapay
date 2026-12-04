@@ -19,6 +19,7 @@ import {
   getReviewAccountOtpCode,
 } from '../common/review-account/review-account.config';
 import { logReviewAccountActivity } from '../common/review-account/review-account-audit';
+import { isTemporaryTokenPayload } from './token-kind';
 
 const OTP_TTL_MINUTES = 10;
 const OTP_MAX_ATTEMPTS = 5;
@@ -51,6 +52,12 @@ export class OtpService {
     try {
       payload = this.jwtService.verify(token);
     } catch {
+      throw new UnauthorizedException('Sesyon ekspire — rekonekte w');
+    }
+    // Odit sekirite n°2 — chemen Bearer sa a (REGISTER webapp, DELETE_ACCOUNT)
+    // mande yon jeton KONPLÈ ; yon jeton tanporè (2FA, defi aparèy, chanjman
+    // telefòn) pa ka sèvi isit la.
+    if (isTemporaryTokenPayload(payload)) {
       throw new UnauthorizedException('Sesyon ekspire — rekonekte w');
     }
     return { userId: payload.sub };
