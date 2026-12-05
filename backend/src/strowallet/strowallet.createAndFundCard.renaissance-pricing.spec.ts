@@ -29,7 +29,8 @@ describe('StrowalletService.createAndFundCard — Renaissance pricing', () => {
         virtualCard: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'vc-1', ...data })), update: jest.fn() },
         user: { findUnique: jest.fn().mockResolvedValue(user) },
         transaction: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: `tx-${Math.random()}`, ...data })) },
-        wallet: { findUnique: jest.fn().mockResolvedValue(wallet), update: jest.fn().mockResolvedValue({}) },
+        wallet: { findUnique: jest.fn().mockResolvedValue(wallet), update: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        cardCreationPending: { findFirst: jest.fn().mockResolvedValue(null) },
         ledgerEntry: { create: jest.fn().mockResolvedValue({}) },
         agent: { findUnique: jest.fn().mockResolvedValue({ id: 'agent-1', wallet: { agentId: 'agent-1' } }), update: jest.fn().mockResolvedValue({}) },
         agentWallet: { update: jest.fn().mockResolvedValue({}) },
@@ -179,6 +180,12 @@ describe('StrowalletService.createAndFundCard — Renaissance pricing', () => {
 
     const refundCall = prisma.wallet.update.mock.calls.find((c: any) => c[0].data?.balance?.increment);
     expect(refundCall[0].data.balance.increment).toBe(1500);
+    // Odit n°6 — debi kondisyonèl (balance >= 1500) fèt AVAN founisè a, epi ranbousman yon sèl fwa.
+    expect(prisma.wallet.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'user-1', balance: { gte: 1500 } },
+      data: { balance: { decrement: 1500 } },
+    });
+    expect(prisma.wallet.update.mock.calls.filter((c: any) => c[0].data?.balance?.increment)).toHaveLength(1);
   });
 });
 
@@ -236,7 +243,9 @@ function buildServiceWith(
         return Promise.resolve(wallet);
       }),
       update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    cardCreationPending: { findFirst: jest.fn().mockResolvedValue(null) },
     ledgerEntry: { create: jest.fn().mockResolvedValue({}) },
     agent: {
       findUnique: jest.fn().mockResolvedValue({ id: 'agent-1', wallet: { agentId: 'agent-1' } }),

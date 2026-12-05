@@ -391,8 +391,10 @@ export class AdminService {
     });
   }
 
-  async getLiquidityRequests() {
+  // `agentUserId` prezan → sèlman demand ajan sa a (vi AGENT). Absan → tout (vi admin).
+  async getLiquidityRequests(scope?: { agentUserId: string }) {
     return this.prisma.liquidityRequest.findMany({
+      ...(scope ? { where: { agent: { userId: scope.agentUserId } } } : {}),
       include: {
         agent: {
           include: {

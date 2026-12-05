@@ -313,7 +313,7 @@ describe('StrowalletService.createAndFundCard — entegrasyon', () => {
 
   function buildFakePrisma(user: any, options: { simulateMissingProviderReasonColumn?: boolean } = {}) {
     const txMock = {
-      wallet: { update: jest.fn(async () => ({})) },
+      wallet: { update: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
       transaction: { create: jest.fn(async () => ({})) },
       virtualCard: { create: jest.fn(async ({ data }: any) => ({ id: 'card-row-1', ...data })) },
     };
@@ -328,6 +328,7 @@ describe('StrowalletService.createAndFundCard — entegrasyon', () => {
     });
     return {
       virtualCard: { findFirst: jest.fn(async () => null) },
+      cardCreationPending: { findFirst: jest.fn(async () => null) },
       user: { findUnique: jest.fn(async () => user) },
       rate: { findUnique: jest.fn(async () => ({ value: 130 })) },
       cardCreationFailure: {

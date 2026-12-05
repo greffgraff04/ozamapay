@@ -44,7 +44,8 @@ function buildPrisma(kyc: any) {
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'tx-1', ...data })),
     },
-    wallet: { findUnique: jest.fn().mockResolvedValue(wallet), update: jest.fn().mockResolvedValue({}) },
+    wallet: { findUnique: jest.fn().mockResolvedValue(wallet), update: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    cardCreationPending: { findFirst: jest.fn().mockResolvedValue(null) },
     ledgerEntry: { create: jest.fn().mockResolvedValue({}) },
     rate: { findUnique: jest.fn().mockResolvedValue({ value: 135 }) },
     $transaction: jest.fn((cb: any) => cb(prisma)),
@@ -115,6 +116,7 @@ describe('createAndFundCard — Sumsub indisponible → AUCUN débit', () => {
 
     // AUCUN débit : ni mise à jour du wallet, ni transaction créée.
     expect(prisma.wallet.update).not.toHaveBeenCalled();
+    expect(prisma.wallet.updateMany).not.toHaveBeenCalled();
     expect(prisma.transaction.create).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
     // Le fournisseur n'a jamais été appelé non plus.
@@ -132,6 +134,7 @@ describe('createAndFundCard — Sumsub indisponible → AUCUN débit', () => {
 
     expect(fetchMock).not.toHaveBeenCalled(); // pas même un appel réseau
     expect(prisma.wallet.update).not.toHaveBeenCalled();
+    expect(prisma.wallet.updateMany).not.toHaveBeenCalled();
     expect(prisma.transaction.create).not.toHaveBeenCalled();
   });
 });

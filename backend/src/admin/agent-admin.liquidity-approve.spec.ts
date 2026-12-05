@@ -19,11 +19,13 @@ describe('AdminOrSuperAdminGuard', () => {
     expect(guard.canActivate(ctx(role))).toBe(true);
   });
 
-  it('est appliqué sur la route approve (et seulement elle)', () => {
+  it('est appliqué sur les routes approve et reject (lot 2), pas sur la liste', () => {
     const approveGuards = Reflect.getMetadata(GUARDS_METADATA, AgentAdminController.prototype.approveLiquidityRequest) || [];
     expect(approveGuards).toContain(AdminOrSuperAdminGuard);
     const rejectGuards = Reflect.getMetadata(GUARDS_METADATA, AgentAdminController.prototype.rejectLiquidityRequest) || [];
-    expect(rejectGuards).not.toContain(AdminOrSuperAdminGuard);
+    expect(rejectGuards).toContain(AdminOrSuperAdminGuard);
+    const listGuards = Reflect.getMetadata(GUARDS_METADATA, AgentAdminController.prototype.getLiquidityRequests) || [];
+    expect(listGuards).not.toContain(AdminOrSuperAdminGuard);
   });
 
   it('le contrôleur transmet l’identité de l’admin au service', async () => {
@@ -72,5 +74,33 @@ describe('AdminService.approveLiquidityRequest', () => {
     expect(tx.agentWallet.update).toHaveBeenCalledWith({ where: { agentId: 'agent-1' }, data: { balance: { decrement: 500 } } });
     expect(tx.liquidityRequest.update).toHaveBeenCalledWith({ where: { id: 'lr-1' }, data: { status: 'APPROVED', adminNote: 'payé' } });
     expect(res.status).toBe('APPROVED');
+  });
+});
+
+describe('Lot 2 — liste des demandes de liquidité', () => {
+  function ctrl() {
+    const adminService = { getLiquidityRequests: jest.fn().mockResolvedValue([]) };
+    return { controller: new AgentAdminController(adminService as any), adminService };
+  }
+
+  it('AGENT → seulement ses propres demandes', async () => {
+    const { controller, adminService } = ctrl();
+    await controller.getLiquidityRequests({ user: { id: 'agent-user-1', role: 'AGENT' } });
+    expect(adminService.getLiquidityRequests).toHaveBeenCalledWith({ agentUserId: 'agent-user-1' });
+  });
+
+  it.each([['ADMIN'], ['SUPER_ADMIN']])('%s → toutes les demandes, comme avant', async (role) => {
+    const { controller, adminService } = ctrl();
+    await controller.getLiquidityRequests({ user: { id: 'admin-1', role } });
+    expect(adminService.getLiquidityRequests).toHaveBeenCalledWith();
+  });
+
+  it('AdminService.getLiquidityRequests filtre en base par agent.userId', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const service = new AdminService({ liquidityRequest: { findMany } } as any, {} as any, {} as any);
+    await service.getLiquidityRequests({ agentUserId: 'agent-user-1' });
+    expect(findMany.mock.calls[0][0].where).toEqual({ agent: { userId: 'agent-user-1' } });
+    await service.getLiquidityRequests();
+    expect(findMany.mock.calls[1][0].where).toBeUndefined();
   });
 });
