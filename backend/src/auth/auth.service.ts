@@ -26,6 +26,7 @@ import {
 } from './dto/auth.dto';
 import { AppleAuthService } from './social/apple-auth.service';
 import { GoogleMobileAuthService } from './social/google-mobile-auth.service';
+import { buildRegisterIdentity, socialNameParts } from './user-identity.util';
 
 import * as bcrypt from 'bcrypt';
 import {
@@ -175,6 +176,10 @@ export class AuthService {
     // CREATE USER
     // =========================
 
+    // 5 déc 2026 — identité déclarée (facultative) : name inchangé, prénom/nom/
+    // date de naissance/pays stockés À CÔTÉ, NULL si l'app ne les envoie pas.
+    const identity = buildRegisterIdentity(dto);
+
     const user =
       await this.prisma.$transaction(
         async (tx) => {
@@ -187,7 +192,12 @@ export class AuthService {
                 password:
                   hashedPassword,
 
-                name: dto.name,
+                name: identity.name,
+
+                firstName: identity.firstName,
+                lastName: identity.lastName,
+                dateOfBirth: identity.dateOfBirth,
+                country: identity.country,
 
                 role: 'USER',
 
@@ -590,6 +600,8 @@ export class AuthService {
               email,
               password: '',
               name: fullName || email,
+              // 5 déc 2026 — prénom/nom Apple stockés aussi (name inchangé).
+              ...socialNameParts(dto.fullName?.givenName, dto.fullName?.familyName),
               role: 'USER',
               appleUserId: identity.sub,
               emailVerified: true,
@@ -650,6 +662,8 @@ export class AuthService {
               email: identity.email,
               password: '',
               name: name || identity.email,
+              // 5 déc 2026 — prénom/nom Google stockés aussi (name inchangé).
+              ...socialNameParts(identity.firstName, identity.lastName),
               role: 'USER',
               googleId: identity.sub,
               emailVerified: true,

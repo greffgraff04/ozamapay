@@ -147,6 +147,10 @@ describe('AuthService.loginWithApple', () => {
     expect(created.emailVerified).toBe(true);
     expect(created.password).toBe('');
     expect(mailService.sendWelcome).toHaveBeenCalledWith('nouvo@example.com', 'Jean Pierre');
+    // 05/12/2026 — name inchangé, prénom/nom Apple stockés aussi.
+    expect(created.name).toBe('Jean Pierre');
+    expect(created.firstName).toBe('Jean');
+    expect(created.lastName).toBe('Pierre');
   });
 
   it('email relais prive Apple (@privaterelay.appleid.com) — kanmenm retounen nan "email" (se li ki email kont la)', async () => {
@@ -372,6 +376,10 @@ describe('AuthService.loginWithGoogleMobile', () => {
     expect(created.googleId).toBe('google-sub-1');
     expect(created.emailVerified).toBe(true);
     expect(mailService.sendWelcome).toHaveBeenCalledWith('nouvogoogle@example.com', 'Marie Joseph');
+    // 05/12/2026 — name inchangé, prénom/nom Google stockés aussi.
+    expect(created.name).toBe('Marie Joseph');
+    expect(created.firstName).toBe('Marie');
+    expect(created.lastName).toBe('Joseph');
   });
 
   it('aparèy konni (Session deja egziste) → koneksyon dirèk, "email" prezan top-level ET nan "user"', async () => {

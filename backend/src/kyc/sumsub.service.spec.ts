@@ -845,3 +845,61 @@ describe('SumsubService — email d\'approbation (sendKycApproved)', () => {
     expect(mail.sendKycApproved).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('GREEN sans Kyc — repli sur prénom/nom DÉCLARÉS du compte (05/12/2026)', () => {
+  // Permis haïtien : Sumsub met le nom complet dans firstName, lastName vide.
+  const permisSansLastName = () =>
+    fakeApplicant({
+      info: {
+        firstName: 'CHERY ELYSEE',
+        dob: '1988-03-14',
+        country: 'HTI',
+        idDocs: [{ idDocType: 'DRIVERS', number: 'KK1' }],
+      },
+    });
+
+  it('lastName Sumsub vide + compte avec prénom ET nom → Kyc créé avec ceux du compte', async () => {
+    const prisma = buildFakePrisma({ user: { id: 'user-1', firstName: 'ELYSEE', lastName: 'CHERY' }, kyc: null });
+    const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
+    jest.spyOn(service, 'getApplicant').mockResolvedValue(permisSansLastName());
+    jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue([]);
+
+    const out = await service.processApplicantReviewed(reviewedPayload('GREEN'));
+
+    expect(out).toBe('created_approved');
+    expect(prisma.state.kyc.firstName).toBe('ELYSEE');
+    expect(prisma.state.kyc.lastName).toBe('CHERY');
+    expect(prisma.state.kyc.idType).toBe('DRIVERS');
+  });
+
+  it('lastName Sumsub vide + compte SANS nom déclaré → comportement actuel (rien créé)', async () => {
+    const prisma = buildFakePrisma({ user: { id: 'user-1', firstName: null, lastName: null }, kyc: null });
+    const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
+    jest.spyOn(service, 'getApplicant').mockResolvedValue(permisSansLastName());
+    jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue([]);
+
+    expect(await service.processApplicantReviewed(reviewedPayload('GREEN'))).toBe('incomplete_applicant_data');
+    expect(prisma.kyc.create).not.toHaveBeenCalled();
+  });
+
+  it('compte avec un SEUL des deux → comportement actuel (rien créé, pas de mélange)', async () => {
+    const prisma = buildFakePrisma({ user: { id: 'user-1', firstName: 'ELYSEE', lastName: null }, kyc: null });
+    const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
+    jest.spyOn(service, 'getApplicant').mockResolvedValue(permisSansLastName());
+    jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue([]);
+
+    expect(await service.processApplicantReviewed(reviewedPayload('GREEN'))).toBe('incomplete_applicant_data');
+    expect(prisma.kyc.create).not.toHaveBeenCalled();
+  });
+
+  it('lastName Sumsub PRÉSENT → le document gagne, le compte est ignoré', async () => {
+    const prisma = buildFakePrisma({ user: { id: 'user-1', firstName: 'Autre', lastName: 'Nom' }, kyc: null });
+    const service = new SumsubService(prisma as any, imagekitOk() as any, mailOk() as any);
+    jest.spyOn(service, 'getApplicant').mockResolvedValue(fakeApplicant());
+    jest.spyOn(service, 'getApplicantIdDocs').mockResolvedValue([]);
+
+    expect(await service.processApplicantReviewed(reviewedPayload('GREEN'))).toBe('created_approved');
+    expect(prisma.state.kyc.firstName).toBe('Jean');
+    expect(prisma.state.kyc.lastName).toBe('Baptiste');
+  });
+});
