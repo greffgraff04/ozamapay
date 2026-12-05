@@ -1,4 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
+
+// Branch staging : sèvis yo resevwa yon ActivationService anplis (sèy
+// aktivasyon) ; sou main agiman sa a inyore. Simile "kont aktive".
+const ACTIVATION_OK = { assertActivated: async () => undefined };
 import { StrowalletService } from './strowallet.service';
 
 // Odit sekirite n°6 — doub depans kat (StroWallet). Baz simile an memwa :
@@ -48,7 +52,7 @@ function buildFund(balance: number) {
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
   };
   const ziiropay = { recordExpectedFundConfirmation: jest.fn(async () => undefined) };
-  const service = new StrowalletService(prisma, { get: () => undefined } as any, {} as any, ziiropay as any, {} as any);
+  const service = new (StrowalletService as any)(prisma, { get: () => undefined } as any, {} as any, ziiropay as any, {} as any, ACTIVATION_OK);
   jest.spyOn(service as any, 'findActiveOrFrozenCard').mockResolvedValue({ cardId: 'card-1', status: 'ACTIVE' });
   jest.spyOn(service as any, 'getExchangeRate').mockResolvedValue(130);
   const nfcPost = jest.spyOn(service as any, 'nfcPost').mockImplementation(async () => {
@@ -136,7 +140,7 @@ function buildCreate(balance: number, opts: { pending?: any } = {}) {
     rate: { findUnique: jest.fn(async () => ({ value: 130 })) },
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
   };
-  const service = new StrowalletService(prisma, { get: () => undefined } as any, {} as any, {} as any, {} as any);
+  const service = new (StrowalletService as any)(prisma, { get: () => undefined } as any, {} as any, {} as any, {} as any, ACTIVATION_OK);
   jest.spyOn(service as any, 'getExchangeRate').mockResolvedValue(130);
   jest.spyOn(service as any, 'resolveIdFrontImageBase64').mockResolvedValue('base64img');
   const nfcPost = jest.spyOn(service as any, 'nfcPost').mockImplementation(async (endpoint: any) => {
@@ -221,7 +225,7 @@ describe('Remboursement après « pending » rejeté — une seule fois (audit n
       notification: { create: jest.fn(async () => ({})) },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
-    const service = new StrowalletService(prisma, { get: () => undefined } as any, {} as any, {} as any, {} as any);
+    const service = new (StrowalletService as any)(prisma, { get: () => undefined } as any, {} as any, {} as any, {} as any, ACTIVATION_OK);
     const recordFailure = jest.spyOn(service as any, 'recordCardCreationFailure').mockResolvedValue(undefined);
     const p: any = { id: 'p-1', userId: 'user-1', email: 'c@e.com', context: 'CREATE', totalHtg: 2000, amountUsd: 10, resolvedAt: null };
     return { service, prisma, state, p, recordFailure };
