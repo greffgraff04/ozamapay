@@ -12,6 +12,18 @@ import { BusinessService } from '../../business/business.service';
 // Odit sekirite lo 3 — PIN kòrèk / enkòrèk pou CHAK operasyon sansib, nan 3
 // mòd entèriptè a. Sèvis "en aval" yo simile : sa n ap verifye se si yo
 // rele (PIN aksepte) oswa pa (PIN refize).
+//
+// Sèvis yo konstwi ak agiman ki pa gen rapò ak PIN yo sèlman, epi
+// TransactionPinService enjekte pa pwopriyete — tès la rete valab menm si
+// lòd agiman konstriktè a diferan selon branch (egz. ActivationService sou staging).
+function withPin<T>(service: T, pin: TransactionPinService): T {
+  (service as any).transactionPinService = pin;
+  // Sou staging, kèk sèvis tcheke sèy aktivasyon an tou — simile "kont aktive".
+  if (!(service as any).activationService) {
+    (service as any).activationService = { assertActivated: async () => undefined };
+  }
+  return service;
+}
 
 const ORIGINAL = process.env.PIN_SERVER_ENFORCEMENT;
 function setMode(v?: string) {
@@ -40,17 +52,17 @@ async function operations(): Promise<{ ops: Op[]; u: any }> {
     createWithdrawRequest: jest.fn().mockResolvedValue({ ok: true }),
     executeConversion: jest.fn().mockResolvedValue({ ok: true }),
   };
-  const wallet = new WalletController(walletService as any, {} as any, pin);
+  const wallet = withPin(new (WalletController as any)(walletService as any, {} as any) as WalletController, pin);
 
   const cardsService = {
     createCard: jest.fn().mockResolvedValue({ ok: true }),
     fundCard: jest.fn().mockResolvedValue({ ok: true }),
     getSecretDetails: jest.fn().mockResolvedValue({ ok: true }),
   };
-  const cards = new StrowalletController({} as any, {} as any, cardsService as any, pin);
+  const cards = withPin(new (StrowalletController as any)({} as any, {} as any, cardsService as any) as StrowalletController, pin);
 
   const giftCardsService = { orderGiftCard: jest.fn().mockResolvedValue({ ok: true }) };
-  const gifts = new GiftCardsController(giftCardsService as any, pin);
+  const gifts = withPin(new (GiftCardsController as any)(giftCardsService as any) as GiftCardsController, pin);
 
   return {
     u,
@@ -135,7 +147,7 @@ describe('Changement de PIN /user/change-pin (audit n°8)', () => {
     const { table } = memUserTable([u]);
     const prisma: any = { user: table };
     const pin = new TransactionPinService(prisma);
-    const service = new UserService(prisma, {} as any, pin);
+    const service = withPin(new (UserService as any)(prisma, {} as any) as UserService, pin);
     return { service, u };
   }
 
@@ -188,7 +200,7 @@ describe('Routes qui exigeaient déjà le PIN — maintenant avec compteur et bl
     const prisma: any = { user: table, wallet: { findUnique: jest.fn().mockRejectedValue(new Error('PAST_PIN')) } };
     const pin = new TransactionPinService(prisma);
     const kyc = { assertApproved: jest.fn().mockResolvedValue(undefined) };
-    const wallet = new WalletService(prisma, {} as any, kyc as any, pin);
+    const wallet = withPin(new (WalletService as any)(prisma, {} as any, kyc as any) as WalletService, pin);
     for (let i = 0; i < 4; i++) {
       await expect(wallet.transferP2P('u1', 'x@y.co', 100, '0000')).rejects.toThrow('Kòd PIN sekirite a enkòrèk. Tranzaksyon bloke!');
     }
@@ -200,7 +212,7 @@ describe('Routes qui exigeaient déjà le PIN — maintenant avec compteur et bl
     const sender = await memUser('u1', '1234');
     const { table } = memUserTable([sender]);
     const prisma: any = { user: table, wallet: { findUnique: jest.fn().mockRejectedValue(new Error('PAST_PIN')) } };
-    const wallet = new WalletService(prisma, {} as any, { assertApproved: jest.fn() } as any, new TransactionPinService(prisma));
+    const wallet = withPin(new (WalletService as any)(prisma, {} as any, { assertApproved: jest.fn() } as any) as WalletService, new TransactionPinService(prisma));
     await expect(wallet.transferP2P('u1', 'x@y.co', 100, '1234')).rejects.toThrow('PAST_PIN');
   });
 
@@ -213,7 +225,7 @@ describe('Routes qui exigeaient déjà le PIN — maintenant avec compteur et bl
       wallet: { findUnique: jest.fn().mockRejectedValue(new Error('PAST_PIN')) },
       $transaction: jest.fn().mockRejectedValue(new Error('PAST_PIN')),
     };
-    return new AgentsService(prisma, {} as any, new TransactionPinService(prisma));
+    return withPin(new (AgentsService as any)(prisma, {} as any) as AgentsService, new TransactionPinService(prisma));
   }
 
   it('withdraw-user (agent) : la force brute sur le PIN d’un client s’arrête après 5 essais', async () => {
@@ -248,7 +260,7 @@ describe('Routes qui exigeaient déjà le PIN — maintenant avec compteur et bl
     const owner = await memUser('u1', '1234');
     const { table } = memUserTable([owner]);
     const prisma: any = { user: table, business: { findUnique: jest.fn().mockRejectedValue(new Error('PAST_PIN')) } };
-    const business = new BusinessService(prisma, {} as any, {} as any, new TransactionPinService(prisma));
+    const business = withPin(new (BusinessService as any)(prisma, {} as any, {} as any) as BusinessService, new TransactionPinService(prisma));
     jest.spyOn(business as any, 'assertMember').mockResolvedValue(undefined);
     await expect(business.withdraw('u1', 'b1', { pin: '0000', amount: 100 } as any)).rejects.toThrow('Kòd PIN sekirite a enkòrèk. Retrè bloke!');
     expect(owner.pinFailedAttempts).toBe(1);
