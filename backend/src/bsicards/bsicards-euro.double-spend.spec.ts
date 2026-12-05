@@ -1,4 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
+
+// Branch staging : sèvis yo resevwa yon ActivationService anplis (sèy
+// aktivasyon) ; sou main agiman sa a inyore. Simile "kont aktive".
+const ACTIVATION_OK = { assertActivated: async () => undefined };
 import { BSICardsMastercardEuroService } from './bsicards-mastercard-euro.service';
 
 // Odit sekirite n°6 — doub depans kat Mastercard EUR (BSICards).
@@ -30,7 +34,7 @@ function build(balance: number, opts: { hasCard?: boolean } = {}) {
     ledgerEntry: { create: jest.fn(async () => ({})) },
     $transaction: jest.fn(async (cb: any) => cb(prisma)),
   };
-  const service = new BSICardsMastercardEuroService(prisma, { get: () => undefined } as any);
+  const service = new (BSICardsMastercardEuroService as any)(prisma, { get: () => undefined } as any, ACTIVATION_OK);
   jest.spyOn(service as any, 'getEurHtgRate').mockResolvedValue(150);
   jest.spyOn(service as any, 'findEuroCard').mockResolvedValue(
     opts.hasCard === false ? null : { cardId: 'eur-1', status: 'ACTIVE' },

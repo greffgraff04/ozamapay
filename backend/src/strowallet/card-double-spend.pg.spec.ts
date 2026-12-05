@@ -13,6 +13,10 @@
 // okenn apèl rezo deyò.
 import { PrismaClient } from '@prisma/client';
 import { StrowalletService } from './strowallet.service';
+
+// Branch staging : sèvis yo resevwa yon ActivationService anplis (sèy
+// aktivasyon) ; sou main agiman sa a inyore. Simile "kont aktive".
+const ACTIVATION_OK = { assertActivated: async () => undefined };
 import { BSICardsMastercardEuroService } from '../bsicards/bsicards-mastercard-euro.service';
 
 const URL = process.env.PG_CONCURRENCY_URL;
@@ -71,8 +75,8 @@ d('Doub depans kat — VRÈ Postgres jetab (audit n°6)', () => {
     Number((await prisma.wallet.findUnique({ where: { userId } }))!.balance);
 
   function strowallet() {
-    const s = new StrowalletService(prisma as any, { get: () => undefined } as any, {} as any,
-      { recordExpectedFundConfirmation: async () => undefined } as any, {} as any);
+    const s = new (StrowalletService as any)(prisma as any, { get: () => undefined } as any, {} as any,
+      { recordExpectedFundConfirmation: async () => undefined } as any, {} as any, ACTIVATION_OK);
     jest.spyOn(s as any, 'getExchangeRate').mockResolvedValue(130);
     jest.spyOn(s as any, 'resolveIdFrontImageBase64').mockResolvedValue('base64img');
     jest.spyOn(s as any, 'recordCardCreationFailure').mockResolvedValue(undefined);
@@ -154,7 +158,7 @@ d('Doub depans kat — VRÈ Postgres jetab (audit n°6)', () => {
   it('BSICards EUR — 5 rechaj simultane, balans pou 1 sèl → 1 reyisi, 4 refize', async () => {
     await seedUser('u-eur', 1500);
     await prisma.virtualCard.create({ data: { userId: 'u-eur', cardId: 'eur-card', balance: 0, currency: 'EUR', brand: 'MASTERCARD', provider: 'BSICARDS_MASTERCARD_EUR', status: 'ACTIVE' } });
-    const s = new BSICardsMastercardEuroService(prisma as any, { get: () => undefined } as any);
+    const s = new (BSICardsMastercardEuroService as any)(prisma as any, { get: () => undefined } as any, ACTIVATION_OK);
     jest.spyOn(s as any, 'getEurHtgRate').mockResolvedValue(150);
     const post = jest.spyOn(s as any, 'bsicardsPost').mockImplementation(async () => { await providerDelay(); return { status: 'success' }; });
     const results = await Promise.allSettled(Array.from({ length: 5 }, () => s.fundCard('u-eur', 1500)));
