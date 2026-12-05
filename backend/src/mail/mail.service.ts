@@ -1279,7 +1279,7 @@ export class MailService {
     email: string,
     name: string,
     code: string,
-    purpose: 'REGISTER' | 'NEW_DEVICE' | 'RESET' | 'DELETE_ACCOUNT' | 'CHANGE_PHONE',
+    purpose: 'REGISTER' | 'NEW_DEVICE' | 'RESET' | 'DELETE_ACCOUNT' | 'CHANGE_PHONE' | 'RESET_PIN',
   ): Promise<void> {
     const titles: Record<string, { ht: string; fr: string }> = {
       REGISTER: { ht: 'Konfime kont ou', fr: 'Confirmez votre compte' },
@@ -1287,6 +1287,7 @@ export class MailService {
       RESET: { ht: 'Reyajiste modpas ou', fr: 'Réinitialisation de mot de passe' },
       DELETE_ACCOUNT: { ht: 'Konfime sipresyon kont ou', fr: 'Confirmez la suppression de votre compte' },
       CHANGE_PHONE: { ht: 'Konfime chanjman telefòn', fr: 'Confirmez le changement de téléphone' },
+      RESET_PIN: { ht: 'Reyajiste kòd PIN ou', fr: 'Réinitialisation de votre code PIN' },
     };
     const { ht, fr } = titles[purpose] ?? titles.REGISTER;
 
@@ -1315,6 +1316,31 @@ export class MailService {
       return;
     }
     await this.send(email, subject, html);
+  }
+
+  // Sekirite lo 3B (5 déc 2026) — alèt apre CHAK chanjman PIN (chanjman
+  // nòmal /user/change-pin oswa "PIN oublié"). Okenn non founisè nan tèks la.
+  async sendPinChangedAlert(email: string, name: string, when: Date): Promise<void> {
+    const whenStr = when.toLocaleString('fr-FR', {
+      timeZone: 'America/Port-au-Prince',
+      day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
+    });
+    const html = this.wrap(
+      'Kòd PIN ou a chanje',
+      'Kòd PIN ou a chanje',
+      `${this.p(`Bonjou ${name},`)}
+       ${this.p(
+         'Kòd PIN ou a chanje sou kont OZAMAPAY ou.<br>' +
+         '<span style="font-size:11px;color:#999;">Le code PIN de votre compte OZAMAPAY a été modifié.</span>',
+       )}
+       ${this.table(this.infoRow('Dat / Date', whenStr))}
+       ${this.accentLine(
+         'Si se pa ou, kontakte nou sou WhatsApp +509 3191 9991.<br>' +
+         '<span style="font-size:11px;color:#9c6a2e;">Si ce n\'était pas vous, contactez-nous sur WhatsApp au +509 3191 9991.</span>',
+       )}`,
+      '#c62828',
+    );
+    await this.send(email, 'OZAMAPAY — Kòd PIN ou a chanje', html);
   }
 
   // Plan endpoints-app, lo L2 — déclenché par POST /auth/device/not-me.
