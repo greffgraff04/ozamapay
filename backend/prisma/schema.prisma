@@ -814,6 +814,7 @@ enum OtpPurpose {
   RESET
   DELETE_ACCOUNT
   CHANGE_PHONE
+  RESET_PIN // 5 déc 2026 — flux "PIN oublié" (sekirite lo 3B)
 }
 
 enum AccountDeletionStatus {

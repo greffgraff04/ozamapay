@@ -18,7 +18,8 @@ import type { Response } from 'express';
 import { UserService } from './users.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ImageKitService } from '../imagekit/imagekit.service';
-import { AgentSelfTopupDto, ChangePinDto, UpdateProfileDto } from './dto/user-money.dto';
+import { AgentSelfTopupDto, ChangePinDto, ConfirmPinResetDto, UpdateProfileDto } from './dto/user-money.dto';
+import { PinResetService } from '../auth/pin/pin-reset.service';
 
 @Controller('user')
 @UseGuards(JwtAuthGuard)
@@ -26,13 +27,33 @@ export class UserController {
   constructor(
     private readonly userService: UserService,
     private readonly imagekitService: ImageKitService,
+    private readonly pinResetService: PinResetService,
   ) {}
 
   @Post('change-pin')
   @HttpCode(HttpStatus.OK)
   async changePin(@Req() req: any, @Body() body: ChangePinDto) {
     const userId = req.user.id || req.user.sub;
-    return this.userService.updateTransactionPin(userId, body.newPin, body.oldPin);
+    const result = await this.userService.updateTransactionPin(userId, body.newPin, body.oldPin);
+    // Lo 3B — alèt email "Kòd PIN ou a chanje" (pa janm bloke repons lan).
+    await this.pinResetService.notifyPinChanged(String(userId));
+    return result;
+  }
+
+  // Lo 3B — "PIN oublié" (kliyan konekte) : 1) mande yon kòd pa email,
+  // 2) konfime kòd + nouvo PIN → PIN anrejistre, blokaj PIN leve.
+  @Post('pin/forgot/request')
+  @HttpCode(HttpStatus.OK)
+  async requestPinReset(@Req() req: any) {
+    const userId = req.user.id || req.user.sub;
+    return this.pinResetService.requestCode(String(userId));
+  }
+
+  @Post('pin/forgot/confirm')
+  @HttpCode(HttpStatus.OK)
+  async confirmPinReset(@Req() req: any, @Body() body: ConfirmPinResetDto) {
+    const userId = req.user.id || req.user.sub;
+    return this.pinResetService.confirm(String(userId), body.code, body.newPin);
   }
 
   @Get('agent/profile')

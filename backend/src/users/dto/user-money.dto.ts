@@ -26,6 +26,18 @@ export class ChangePinDto {
   oldPin?: string;
 }
 
+// Sekirite lo 3B — "PIN oublié" : kòd 6 chif resevwa pa email + nouvo PIN
+// (menm règ ak kreyasyon PIN : 4 a 6 chif).
+export class ConfirmPinResetDto {
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'code dwe 6 chif' })
+  code: string;
+
+  @IsString()
+  @Matches(/^\d{4,6}$/, { message: 'newPin dwe 4 a 6 chif' })
+  newPin: string;
+}
+
 export class UpdateProfileDto {
   @IsOptional()
   @IsString()
