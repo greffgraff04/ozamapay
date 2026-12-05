@@ -21,6 +21,7 @@ import { ManualTopupDto } from './dto/manual-topup.dto';
 import { WithdrawRequestDto } from './dto/withdraw-request.dto';
 import { FinanceRequestDto } from './dto/finance-request.dto';
 import { ConvertQuoteDto, ConvertExecuteDto } from './dto/convert.dto';
+import { TransactionPinService } from '../auth/pin/transaction-pin.service';
 
 @Controller('wallet')
 @UseGuards(JwtAuthGuard)
@@ -28,6 +29,7 @@ export class WalletController {
   constructor(
     private readonly walletService: WalletService,
     private readonly imagekitService: ImageKitService,
+    private readonly transactionPinService: TransactionPinService,
   ) {}
 
   // ======================================================
@@ -163,6 +165,7 @@ export class WalletController {
     // DTO a an mod "enforce" — an mod "log" (default jodi a) li retounen
     // valè brit la san chanje l. Nòmalize isit la garanti sèvis la toujou
     // resevwa yon valè an MAJISKIL, kèlkeswa VALIDATION_MODE.
+    await this.transactionPinService.checkSensitiveOperation(req.user.id, body.pin, 'WALLET_WITHDRAW');
     const method = typeof body.method === 'string' ? body.method.toUpperCase() : body.method;
     return this.walletService.createWithdrawRequest(
       req.user.id,
@@ -228,6 +231,7 @@ export class WalletController {
     @Req() req: any,
     @Body() body: ConvertExecuteDto,
   ) {
+    await this.transactionPinService.checkSensitiveOperation(req.user.id, body.pin, 'CONVERT');
     return this.walletService.executeConversion(req.user.id, body.quoteId);
   }
 

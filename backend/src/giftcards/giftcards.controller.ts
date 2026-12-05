@@ -6,6 +6,7 @@ import { SkipThrottle } from '@nestjs/throttler';
 import { GiftCardsService } from './giftcards.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { KycApprovedGuard } from '../kyc/kyc-approved.guard';
+import { TransactionPinService } from '../auth/pin/transaction-pin.service';
 
 // 8 oct 2026 — kredansyal Reloadly envalid (INVALID_CREDENTIALS sou /oauth/token),
 // katalòg ak kòmand kraze nèt. Kouvri-sekirite tanporè: GIFTCARDS_ENABLED=false
@@ -22,7 +23,10 @@ function assertGiftCardsEnabled(): void {
 
 @Controller('giftcards')
 export class GiftCardsController {
-  constructor(private readonly giftCardsService: GiftCardsService) {}
+  constructor(
+    private readonly giftCardsService: GiftCardsService,
+    private readonly transactionPinService: TransactionPinService,
+  ) {}
 
   @Get('products')
   @UseGuards(JwtAuthGuard)
@@ -45,9 +49,11 @@ export class GiftCardsController {
     @Body('productId') productId: number,
     @Body('unitPrice') unitPrice: number,
     @Body('quantity') quantity?: number,
+    @Body('pin') pin?: string,
   ) {
     assertGiftCardsEnabled();
     const userId = req.user.id ?? req.user.sub;
+    await this.transactionPinService.checkSensitiveOperation(userId, pin, 'GIFTCARD_ORDER');
     return this.giftCardsService.orderGiftCard(
       userId,
       Number(productId),

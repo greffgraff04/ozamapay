@@ -17,6 +17,13 @@ export class ChangePinDto {
   @IsString()
   @Matches(/^\d{4,6}$/, { message: 'newPin dwe 4 a 6 chif' })
   newPin: string;
+
+  // Odit lo 3 (n°8) — ansyen PIN an, egzije an mòd PIN_SERVER_ENFORCEMENT=enforce
+  // (opsyonèl otreman : app/webapp aktyèl yo voye newPin sèlman).
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4,6}$/, { message: 'oldPin dwe 4 a 6 chif' })
+  oldPin?: string;
 }
 
 export class UpdateProfileDto {

@@ -32,7 +32,7 @@ export class UserController {
   @HttpCode(HttpStatus.OK)
   async changePin(@Req() req: any, @Body() body: ChangePinDto) {
     const userId = req.user.id || req.user.sub;
-    return this.userService.updateTransactionPin(userId, body.newPin);
+    return this.userService.updateTransactionPin(userId, body.newPin, body.oldPin);
   }
 
   @Get('agent/profile')

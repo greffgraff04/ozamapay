@@ -12,6 +12,7 @@ import { KycService } from '../kyc/kyc.service';
 import * as bcrypt from 'bcrypt';
 import { v4 as uuidv4 } from 'uuid';
 import { assertDemoTransferAllowed, isDemoToDemoTransfer } from '../common/review-account/review-account.config';
+import { TransactionPinService } from '../auth/pin/transaction-pin.service';
 
 
 const FEES = {
@@ -52,6 +53,7 @@ export class WalletService {
     private prisma: PrismaService,
     private trackingService: TrackingService,
     private kycService: KycService,
+    private transactionPinService: TransactionPinService,
   ) {}
 
   // ======================================================
@@ -263,10 +265,8 @@ export class WalletService {
       await this.kycService.assertApproved(senderId);
     }
 
-    const pinValid = sender.transactionPin && await bcrypt.compare(pin, sender.transactionPin);
-    if (!pinValid) {
-      throw new BadRequestException('Kòd PIN sekirite a enkòrèk. Tranzaksyon bloke!');
-    }
+    // Odit lo 3 — menm verifikasyon bcrypt, + kontè/blokaj 30 min apre 5 echèk.
+    await this.transactionPinService.verifyRequiredPin(sender.id, pin, 'Kòd PIN sekirite a enkòrèk. Tranzaksyon bloke!');
 
     const transferAmount = Number(amount);
     if (isNaN(transferAmount) || transferAmount <= 0) {
@@ -378,10 +378,8 @@ export class WalletService {
       await this.kycService.assertApproved(senderId);
     }
 
-    const pinValid2 = sender.transactionPin && await bcrypt.compare(pin, sender.transactionPin);
-    if (!pinValid2) {
-      throw new BadRequestException('Kòd PIN sekirite a enkòrèk. Tranzaksyon bloke!');
-    }
+    // Odit lo 3 — menm verifikasyon bcrypt, + kontè/blokaj 30 min apre 5 echèk.
+    await this.transactionPinService.verifyRequiredPin(sender.id, pin, 'Kòd PIN sekirite a enkòrèk. Tranzaksyon bloke!');
 
     const cleanAmount = Number(amount);
     if (isNaN(cleanAmount) || cleanAmount <= 0) {

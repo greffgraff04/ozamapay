@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsOptional, IsString, Matches } from 'class-validator';
 import { IsMoneyAmount } from '../../common/validation/money-amount.decorator';
 
 export const CARD_PROVIDERS = ['STROWALLET_NFC', 'BSICARDS_MASTERCARD_EUR'];
@@ -15,6 +15,12 @@ export class CreateCardDto {
   @IsOptional()
   @IsMoneyAmount(CARD_AMOUNT_USD_MAX)
   amount_usd?: number;
+  // Odit lo 3 — PIN tranzaksyon, verifye sou sèvè a selon PIN_SERVER_ENFORCEMENT
+  // (opsyonèl tout tan entèriptè a pa an mòd "enforce" : vye app yo pa voye l).
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4,6}$/, { message: 'pin dwe 4 a 6 chif' })
+  pin?: string;
 }
 
 export class FundCardDto {
@@ -24,10 +30,22 @@ export class FundCardDto {
   @IsOptional()
   @IsString()
   cardId?: string;
+  // Odit lo 3 — PIN tranzaksyon, verifye sou sèvè a selon PIN_SERVER_ENFORCEMENT
+  // (opsyonèl tout tan entèriptè a pa an mòd "enforce" : vye app yo pa voye l).
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4,6}$/, { message: 'pin dwe 4 a 6 chif' })
+  pin?: string;
 }
 
 export class CardIdDto {
   @IsOptional()
   @IsString()
   cardId?: string;
+  // Odit lo 3 — PIN tranzaksyon, verifye sou sèvè a selon PIN_SERVER_ENFORCEMENT
+  // (opsyonèl tout tan entèriptè a pa an mòd "enforce" : vye app yo pa voye l).
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4,6}$/, { message: 'pin dwe 4 a 6 chif' })
+  pin?: string;
 }
