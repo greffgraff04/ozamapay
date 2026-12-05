@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import { isStaging } from '../config/app-env';
+import { debitWalletIfSufficient, InFlightKeyLock } from '../common/wallet/wallet-debit';
 import {
   assertNoRealProviderCallInStaging,
   mockBsicardsResponse,
@@ -123,7 +124,21 @@ export class BSICardsMastercardEuroService {
   // bezwen idantite (useremail/firstname/lastname). Kliyan rechaje apre atravè
   // fundCard() pi ba.
 
+  // Odit sekirite n°6 — yon sèl kreyasyon kat EUR an kou alafwa pou menm kliyan.
+  private readonly cardCreationLock = new InFlightKeyLock();
+
   async createCard(userId: string) {
+    if (!this.cardCreationLock.tryAcquire(userId)) {
+      throw new BadRequestException('Ou genyen yon kat Mastercard EUR deja');
+    }
+    try {
+      return await this.createCardLocked(userId);
+    } finally {
+      this.cardCreationLock.release(userId);
+    }
+  }
+
+  private async createCardLocked(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: { kyc: true, wallet: true },
@@ -159,6 +174,20 @@ export class BSICardsMastercardEuroService {
 
     const { firstname, lastname } = this.resolveIdentity(user);
 
+    // Odit sekirite n°6 — debi KONDISYONÈL atomik AVAN apèl founisè a (avan,
+    // debi a te fèt APRE kat la kreye, san kondisyon → plizyè demann
+    // simultane te ka depanse menm balans lan). Si founisè a echwe, wallet
+    // la ranbouse yon sèl fwa (blòk catch pi ba), san okenn lòt tras —
+    // menm rezilta pou kliyan an ak avan (pa gen debi final).
+    const debited = await this.prisma.$transaction(
+      (tx) => debitWalletIfSufficient(tx, { id: wallet.id }, htgCost),
+    );
+    if (!debited) {
+      throw new BadRequestException(
+        `Balans ensifizan pou depo minimòm €${INITIAL_DEPOSIT_EUR.toFixed(2)} (${htgCost} HTG). Ou bezwen ${htgCost} HTG nan wallet ou.`,
+      );
+    }
+
     let cardId: string;
     let raw: any;
     try {
@@ -173,6 +202,11 @@ export class BSICardsMastercardEuroService {
         throw new BadRequestException('BSICards pa retounen cardid');
       }
     } catch (err) {
+      // Founisè a echwe → ranbouse debi ki fèk fèt la (yon sèl fwa, chemen sa a sèlman).
+      await this.prisma.wallet.update({
+        where: { id: wallet.id },
+        data: { balance: { increment: htgCost } },
+      });
       await this.recordCardCreationFailure(userId, user.email, (err as any)?.bsicardsDetail ?? (err as any)?.message ?? 'unknown');
       throw err;
     }
@@ -183,11 +217,7 @@ export class BSICardsMastercardEuroService {
     const walletBalanceBefore = Number(wallet.balance);
     const walletBalanceAfter = walletBalanceBefore - htgCost;
     const result = await this.prisma.$transaction(async (tx) => {
-      await tx.wallet.update({
-        where: { id: wallet.id },
-        data: { balance: { decrement: htgCost } },
-      });
-
+      // Wallet la deja debite (debi kondisyonèl pi wo a, avan apèl founisè a).
       const virtualCard = await tx.virtualCard.create({
         data: {
           userId,
@@ -334,12 +364,13 @@ export class BSICardsMastercardEuroService {
     }
 
     // ── Etap 1: Debi wallet sèlman (transaction 1) ──────────────────────────
-    await this.prisma.$transaction(async (tx) => {
-      await tx.wallet.update({
-        where: { userId },
-        data: { balance: { decrement: amountHtg } },
-      });
-    });
+    // Odit sekirite n°6 — debi KONDISYONÈL atomik AVAN apèl founisè a.
+    const debited = await this.prisma.$transaction((tx) =>
+      debitWalletIfSufficient(tx, { userId }, amountHtg),
+    );
+    if (!debited) {
+      throw new BadRequestException(`Balans ennsifizan. Ou bezwen ${amountHtg} HTG`);
+    }
 
     // ── Etap 2: Apèl HTTP BSICards DEYÒ transaction ──────────────────────────
     try {

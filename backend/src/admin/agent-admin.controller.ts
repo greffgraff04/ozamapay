@@ -10,9 +10,16 @@ import { AdminNoteDto } from './dto/admin-misc.dto';
 export class AgentAdminController {
   constructor(private readonly adminService: AdminService) {}
 
+  // Lo 2 sekirite (05/12/2026) — yon AGENT wè SÈLMAN pwòp demand pa l (pa
+  // kowòdone peman lòt ajan yo) ; ADMIN/SUPER_ADMIN wè tout, jan sa te ye.
   @Get('liquidity-requests')
-  async getLiquidityRequests() {
-    return this.adminService.getLiquidityRequests();
+  async getLiquidityRequests(@Req() req: any) {
+    const role = req.user?.role;
+    if (role === 'ADMIN' || role === 'SUPER_ADMIN') {
+      return this.adminService.getLiquidityRequests();
+    }
+    const userId = req.user?.id || req.user?.sub;
+    return this.adminService.getLiquidityRequests({ agentUserId: String(userId) });
   }
 
   // Odit sekirite n°10 — ADMIN/SUPER_ADMIN sèlman (AGENT retire), e yon admin
@@ -28,7 +35,9 @@ export class AgentAdminController {
     return this.adminService.approveLiquidityRequest(id, body.adminNote, approverUserId);
   }
 
+  // Lo 2 sekirite — rejè rezève a ADMIN/SUPER_ADMIN (AGENT retire).
   @Patch('liquidity-requests/:id/reject')
+  @UseGuards(AdminOrSuperAdminGuard)
   async rejectLiquidityRequest(
     @Param('id') id: string,
     @Body() body: AdminNoteDto,

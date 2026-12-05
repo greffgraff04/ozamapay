@@ -9,6 +9,7 @@ import axios from 'axios';
 import sharp from 'sharp';
 import type { CardCreationPending } from '@prisma/client';
 import { isStaging } from '../config/app-env';
+import { debitWalletIfSufficient, InFlightKeyLock } from '../common/wallet/wallet-debit';
 import { assertNoRealProviderCallInStaging, mockStrowalletResponse } from '../config/provider-mock';
 import { ActivationService } from '../activation/activation.service';
 // 3 déc 2026 — pièce d'identité Sumsub téléchargée EN MÉMOIRE à la création de
@@ -718,7 +719,24 @@ export class StrowalletService {
 
   // ─── 1. CREATE NFC CARD (otomatik, pa bezwen compliance review) ─────────────
 
+  // Odit sekirite n°6 — yon sèl kreyasyon kat an kou alafwa pou menm kliyan
+  // an (web, app oswa relans otomatik apre koreksyon adrès). Yon dezyèm
+  // demann pandan premye a ap travay refize ak mesaj "kreyasyon an kou" ki
+  // te deja egziste a.
+  private readonly cardCreationLock = new InFlightKeyLock();
+
   async createAndFundCard(userId: string, amountUsd: number) {
+    if (!this.cardCreationLock.tryAcquire(userId)) {
+      throw new BadRequestException(PENDING_VERIFICATION_MESSAGE);
+    }
+    try {
+      return await this.createAndFundCardLocked(userId, amountUsd);
+    } finally {
+      this.cardCreationLock.release(userId);
+    }
+  }
+
+  private async createAndFundCardLocked(userId: string, amountUsd: number) {
     amountUsd = Number(amountUsd);
     if (!Number.isFinite(amountUsd) || amountUsd < 3 || amountUsd > 500) {
       throw new BadRequestException('Montan dwe ant $3 ak $500');
@@ -733,6 +751,14 @@ export class StrowalletService {
       where: { userId, provider: 'STROWALLET_NFC', status: { in: ['ACTIVE', 'FROZEN', 'PENDING_RECHARGE'] } },
     });
     if (existing) throw new BadRequestException('Ou genyen yon kat vityèl deja');
+
+    // Odit sekirite n°6 — yon kreyasyon "pending" (cardkyc an verifikasyon,
+    // wallet deja debite) poko rezoud : pa kite yon dezyèm kreyasyon pati,
+    // sa ta bay de kat (e de debi) pou menm kliyan an.
+    const unresolvedPending = await this.prisma.cardCreationPending.findFirst({
+      where: { userId, resolvedAt: null },
+    });
+    if (unresolvedPending) throw new BadRequestException(PENDING_VERIFICATION_MESSAGE);
 
     // Jwenn done itilizatè
     const user = await this.prisma.user.findUnique({
@@ -889,12 +915,17 @@ export class StrowalletService {
     };
 
     // ── Etap 1: Debi wallet sèlman (transaction 1) ──────────────────────────
-    await this.prisma.$transaction(async (tx) => {
-      await tx.wallet.update({
-        where: { userId },
-        data: { balance: { decrement: totalHtg } },
-      });
-    });
+    // Odit sekirite n°6 — debi KONDISYONÈL atomik (balance >= totalHtg nan
+    // WHERE UPDATE a), AVAN nenpòt apèl founisè. Si li pa pase → menm mesaj
+    // balans ensifizan an, pa gen apèl founisè, pa gen anyen pou ranbouse.
+    const debited = await this.prisma.$transaction((tx) =>
+      debitWalletIfSufficient(tx, { userId }, totalHtg),
+    );
+    if (!debited) {
+      throw new BadRequestException(
+        `Balans ennsifizan. Ou bezwen ${totalHtg} HTG (depò $${amountUsd})`
+      );
+    }
 
     // ── Etap 2: Apèl HTTP ziiropay.com DEYÒ transaction — 2 etap: cardkyc
     // (jwenn/kreye customer_id) epi create-nfc-card (ak customer_id sa a).
@@ -1458,6 +1489,14 @@ export class StrowalletService {
     }
   }
 
+  private async claimPendingForRefund(tx: any, pendingId: string): Promise<boolean> {
+    const claimed = await tx.cardCreationPending.updateMany({
+      where: { id: pendingId, resolvedAt: null },
+      data: { resolvedAt: new Date() },
+    });
+    return claimed.count === 1;
+  }
+
   private async handlePendingCreationFailure(
     p: CardCreationPending,
     errorMessage: string,
@@ -1465,7 +1504,11 @@ export class StrowalletService {
   ): Promise<void> {
     if (p.context === 'CREATE' && p.totalHtg) {
       const totalHtg = Number(p.totalHtg);
-      await this.prisma.$transaction(async (tx) => {
+      const refunded = await this.prisma.$transaction(async (tx) => {
+        // Odit sekirite n°6 — ranbousman YON SÈL fwa : reklame liy "pending"
+        // la (resolvedAt) nan MENM transaction ak kredi a. Si yon lòt pasaj
+        // (oswa yon re-eseye apre yon erè pi ba) te deja rezoud li → anyen.
+        if (!(await this.claimPendingForRefund(tx, p.id))) return false;
         const wallet = await tx.wallet.findUnique({ where: { userId: p.userId } });
         await tx.wallet.update({ where: { userId: p.userId }, data: { balance: { increment: totalHtg } } });
         await tx.transaction.create({
@@ -1480,10 +1523,16 @@ export class StrowalletService {
             reference: `CARD-CREATE-FAIL-${Date.now()}`,
           },
         });
+        return true;
       });
+      if (!refunded) {
+        this.logger.warn(`[CardCreationPending] id=${p.id} deja rezoud — pa gen dezyèm ranbousman`);
+        return;
+      }
     } else if (p.context === 'REPLACEMENT' && Number(p.feeDeductedHtg ?? 0) > 0) {
       const feeDeductedHtg = Number(p.feeDeductedHtg);
-      await this.prisma.$transaction(async (tx) => {
+      const refunded = await this.prisma.$transaction(async (tx) => {
+        if (!(await this.claimPendingForRefund(tx, p.id))) return false;
         const wallet = await tx.wallet.findUnique({ where: { userId: p.userId } });
         await tx.wallet.update({ where: { userId: p.userId }, data: { balance: { increment: feeDeductedHtg } } });
         await tx.transaction.create({
@@ -1498,7 +1547,12 @@ export class StrowalletService {
             reference: `CARD-REPL-FEE-FAIL-${Date.now()}`,
           },
         });
+        return true;
       });
+      if (!refunded) {
+        this.logger.warn(`[CardCreationPending] id=${p.id} deja rezoud — pa gen dezyèm ranbousman`);
+        return;
+      }
       if (p.oldCardId) {
         await this.prisma.notification
           .create({
@@ -1569,12 +1623,16 @@ export class StrowalletService {
     }
 
     // ── Etap 1: Debi wallet sèlman (transaction 1) ──────────────────────────
-    await this.prisma.$transaction(async (tx) => {
-      await tx.wallet.update({
-        where: { userId },
-        data: { balance: { decrement: totalHtg } },
-      });
-    });
+    // Odit sekirite n°6 — debi KONDISYONÈL atomik, AVAN apèl founisè a :
+    // plizyè rechaj simultane pa ka depanse menm balans lan plizyè fwa.
+    const debited = await this.prisma.$transaction((tx) =>
+      debitWalletIfSufficient(tx, { userId }, totalHtg),
+    );
+    if (!debited) {
+      throw new BadRequestException(
+        `Balans ennsifizan. Ou bezwen ${totalHtg} HTG (recharge $${amountUsd} + frè sèvis $${serviceFeeUsd.toFixed(2)} + OZAMAPAY $${ozamapayFeeUsd.toFixed(2)})`
+      );
+    }
 
     // ── Etap 2: Apèl HTTP Strowallet DEYÒ transaction ────────────────────────
     try {
