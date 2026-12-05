@@ -24,6 +24,7 @@ import {
   Matches,
 } from 'class-validator';
 import { IsMoneyAmount } from '../common/validation/money-amount.decorator';
+import { TransactionPinService } from '../auth/pin/transaction-pin.service';
 
 // ── Named constants — easy to tune ────────────────────────────────────────
 const BUSINESS_WITHDRAW_FEE = 0.015; // 1.5%
@@ -156,6 +157,7 @@ export class BusinessService {
     private prisma: PrismaService,
     private mailService: MailService,
     private apiService: ApiService,
+    private transactionPinService: TransactionPinService,
   ) {}
 
   private round(n: number) {
@@ -360,11 +362,8 @@ export class BusinessService {
   async withdraw(userId: string, businessId: string, dto: WithdrawDto) {
     await this.assertMember(userId, businessId, ['OWNER']);
 
-    const owner = await this.prisma.user.findUnique({ where: { id: userId } });
-    const pinValid = owner?.transactionPin && await bcrypt.compare(dto.pin ?? '', owner.transactionPin);
-    if (!pinValid) {
-      throw new BadRequestException('Kòd PIN sekirite a enkòrèk. Retrè bloke!');
-    }
+    // Odit lo 3 — menm verifikasyon bcrypt, + kontè/blokaj 30 min apre 5 echèk.
+    await this.transactionPinService.verifyRequiredPin(userId, dto.pin ?? '', 'Kòd PIN sekirite a enkòrèk. Retrè bloke!');
 
     const business = await this.prisma.business.findUnique({
       where: { id: businessId },
@@ -641,10 +640,8 @@ export class BusinessService {
     // Verify payer PIN
     const payer = await this.prisma.user.findUnique({ where: { id: payerId } });
     if (!payer) throw new NotFoundException('Itilizatè pa jwenn');
-    const pinValid = payer.transactionPin && await bcrypt.compare(pin, payer.transactionPin);
-    if (!pinValid) {
-      throw new BadRequestException('Kòd PIN sekirite a enkòrèk. Tranzaksyon bloke!');
-    }
+    // Odit lo 3 — menm verifikasyon bcrypt, + kontè/blokaj 30 min apre 5 echèk.
+    await this.transactionPinService.verifyRequiredPin(payer.id, pin, 'Kòd PIN sekirite a enkòrèk. Tranzaksyon bloke!');
 
     const business = await this.prisma.business.findUnique({
       where: { id: businessId },

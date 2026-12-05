@@ -6,6 +6,7 @@ import { CardsService } from '../cards/cards.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ReviewAccountBlockGuard } from '../common/review-account/review-account-block.guard';
 import { CreateCardDto, FundCardDto, CardIdDto } from './dto/card.dto';
+import { TransactionPinService } from '../auth/pin/transaction-pin.service';
 
 // 31 out 2026 — my-card/secret-details/recharge/freeze/unfreeze delege bay
 // CardsService (miltip-provider: StroWallet + BSICards). create/otp/history
@@ -17,6 +18,7 @@ export class StrowalletController {
     private readonly strowalletService: StrowalletService,
     private readonly cardOtpService: CardOtpService,
     private readonly cardsService: CardsService,
+    private readonly transactionPinService: TransactionPinService,
   ) {}
 
   @Get('my-card')
@@ -44,18 +46,21 @@ export class StrowalletController {
   // ki poko voye l (app mobil la).
   @Post('create')
   @UseGuards(ReviewAccountBlockGuard)
-  createCard(@Request() req, @Body() body: CreateCardDto) {
+  async createCard(@Request() req, @Body() body: CreateCardDto) {
+    await this.transactionPinService.checkSensitiveOperation(req.user.id, body.pin, 'CARD_CREATE');
     return this.cardsService.createCard(req.user.id, body.provider ?? 'STROWALLET_NFC', Number(body.amount_usd));
   }
 
   @Post('recharge')
   @UseGuards(ReviewAccountBlockGuard)
-  fundVirtualCard(@Request() req, @Body() body: FundCardDto) {
+  async fundVirtualCard(@Request() req, @Body() body: FundCardDto) {
+    await this.transactionPinService.checkSensitiveOperation(req.user.id, body.pin, 'CARD_RECHARGE');
     return this.cardsService.fundCard(req.user.id, Number(body.amount_usd), body.cardId);
   }
 
   @Post('secret-details')
-  getCardSecretDetails(@Request() req, @Body() body: CardIdDto) {
+  async getCardSecretDetails(@Request() req, @Body() body: CardIdDto) {
+    await this.transactionPinService.checkSensitiveOperation(req.user.id, body?.pin, 'CARD_SECRET_DETAILS');
     return this.cardsService.getSecretDetails(req.user.id, body?.cardId);
   }
 

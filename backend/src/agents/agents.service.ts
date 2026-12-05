@@ -18,6 +18,7 @@ import {
   AGENT_WITHDRAW_COMMISSION_MAX_HTG,
 } from './dto/agent-transactions.dto';
 import { AGENT_LIQUIDITY_REQUEST_MAX_HTG } from './dto/liquidity-request.dto';
+import { TransactionPinService } from '../auth/pin/transaction-pin.service';
 
 const MASTER_ID = process.env.OZAMAPAY_MASTER_ID as string;
 
@@ -26,6 +27,7 @@ export class AgentsService {
   constructor(
     private prisma: PrismaService,
     private mailService: MailService,
+    private transactionPinService: TransactionPinService,
   ) {}
 
   // Gad-fou kominn pou tout montan ajan — rejte AVAN okenn lekti/ekriti DB.
@@ -609,13 +611,9 @@ export class AgentsService {
     }
 
     // VERIFY PIN
-    const agentPinValid = clientUser.transactionPin &&
-      await bcrypt.compare(dto.userPin, clientUser.transactionPin);
-    if (!agentPinValid) {
-      throw new BadRequestException(
-        'PIN kliyan an enkòrèk.',
-      );
-    }
+    // Odit lo 3 (n°9) — kontè sou KONT KLIYAN an : 5 PIN enkòrèk (nenpòt
+    // wout) → blokaj 30 min. Fini fòs brit 10 000 PIN yo pa withdraw-user.
+    await this.transactionPinService.verifyRequiredPin(clientUser.id, dto.userPin, 'PIN kliyan an enkòrèk.');
 
     // FIND WALLET
     const userWallet =

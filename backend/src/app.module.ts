@@ -11,6 +11,7 @@ import { AuthModule } from './auth/auth.module';
 import { AccountModule } from './account/account.module';
 import { AppStatusModule } from './app-status/app-status.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { TransactionPinModule } from './auth/pin/transaction-pin.module';
 import { AlertCooldownModule } from './common/alert-cooldown/alert-cooldown.module';
 import { WalletModule } from './wallet/wallet.module';
 import { KycModule } from './kyc/kyc.module';
@@ -46,6 +47,7 @@ import { PricingModule } from './pricing/pricing.module';
       { name: 'apiDaily', ttl: 86400000, limit: 1000 },
     ]),
     PrismaModule,
+    TransactionPinModule,
     AlertCooldownModule,
     UsersModule,
     AuthModule,

@@ -13,7 +13,8 @@ describe('WalletController — nòmalizasyon method/serviceType', () => {
       createFinanceRequest: jest.fn().mockResolvedValue({ success: true }),
     };
     const imagekitService: any = { uploadFile: jest.fn() };
-    const controller = new WalletController(walletService, imagekitService);
+    const transactionPinService = { checkSensitiveOperation: jest.fn().mockResolvedValue(undefined) } as any;
+    const controller = new WalletController(walletService, imagekitService, transactionPinService);
     return { controller, walletService };
   }
 

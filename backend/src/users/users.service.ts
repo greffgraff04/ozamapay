@@ -1,6 +1,7 @@
 import { Injectable, BadRequestException, NotFoundException, GoneException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { OtpService } from '../auth/otp.service';
+import { TransactionPinService } from '../auth/pin/transaction-pin.service';
 import * as bcrypt from 'bcrypt';
 
 const EMAIL_FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -18,6 +19,7 @@ export class UserService {
   constructor(
     private prisma: PrismaService,
     private otpService: OtpService,
+    private transactionPinService: TransactionPinService,
   ) {}
 
   // Scanner QR app mobil — rale sèlman non/imel/foto destinatè a, JAMÈ
@@ -153,7 +155,7 @@ export class UserService {
    * 3. KREYE OSOVA METE AJOU PIN TRANZAKSYON KLIYAN AN
    * Sove kòd PIN 4 a 6 chif la pou sekirize kont lan kont move retrè
    */
-  async updateTransactionPin(userId: any, newPin: string) {
+  async updateTransactionPin(userId: any, newPin: string, oldPin?: string) {
     const stringUserId = String(userId);
 
     if (!/^\d{4,6}$/.test(newPin)) {
@@ -167,6 +169,11 @@ export class UserService {
     if (!user) {
       throw new BadRequestException("Itilizatè sa a pa egziste.");
     }
+
+    // Odit lo 3 (n°8) — si yon PIN egziste deja, ansyen PIN an egzije an mòd
+    // PIN_SERVER_ENFORCEMENT=enforce (kontè/blokaj pataje ak lòt wout yo).
+    // Premye definisyon PIN (pa gen PIN) → pa gen ansyen pou mande.
+    await this.transactionPinService.checkPinChange(stringUserId, !!user.transactionPin, oldPin);
 
     await this.prisma.user.update({
       where: { id: stringUserId },
