@@ -15,6 +15,14 @@ model User {
   name        String?
   phone       String?
   role        UserRole @default(USER)
+
+  // 5 déc 2026 — identité déclarée (inscription / Google-Apple mobile),
+  // FACULTATIVE et additive : `name` reste la source affichée, inchangée.
+  // NULL pour tous les comptes antérieurs (aucun découpage de name existant).
+  firstName   String?
+  lastName    String?
+  dateOfBirth DateTime?
+  country     String?
   isSuspended Boolean  @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt

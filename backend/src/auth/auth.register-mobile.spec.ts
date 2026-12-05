@@ -154,3 +154,40 @@ describe('AuthService.login — app mobile, compte non vérifié (lo L3)', () =>
     expect(result).toEqual({ requiresEmailVerification: true, challengeToken: expect.any(String) });
   });
 });
+
+describe('AuthService.register — identité déclarée (05/12/2026)', () => {
+  it('ancienne app (seul name) → User.name identique à avant, nouvelles colonnes NULL', async () => {
+    const fakePrisma = buildFakePrisma();
+    const service = buildService(fakePrisma);
+    await service.register({ email: 'old@b.com', name: 'Chery Elysee', password: 'secret1' } as any);
+    const row = fakePrisma.usersByEmail.get('old@b.com');
+    expect(row.name).toBe('Chery Elysee');
+    expect(row.firstName).toBeNull();
+    expect(row.lastName).toBeNull();
+    expect(row.dateOfBirth).toBeNull();
+    expect(row.country).toBeNull();
+  });
+
+  it('nouvelle app → name inchangé + prénom/nom/date/pays stockés', async () => {
+    const fakePrisma = buildFakePrisma();
+    const service = buildService(fakePrisma);
+    await service.register({
+      email: 'new@b.com', name: 'ELYSEE CHERY', password: 'secret1',
+      firstName: 'ELYSEE', lastName: 'CHERY', dateOfBirth: '14/03/1988', country: 'Haïti',
+    } as any);
+    const row = fakePrisma.usersByEmail.get('new@b.com');
+    expect(row.name).toBe('ELYSEE CHERY');
+    expect(row.firstName).toBe('ELYSEE');
+    expect(row.lastName).toBe('CHERY');
+    expect(row.dateOfBirth.toISOString()).toBe('1988-03-14T00:00:00.000Z');
+    expect(row.country).toBe('Haïti');
+  });
+
+  it('date illisible → inscription réussie quand même, dateOfBirth NULL', async () => {
+    const fakePrisma = buildFakePrisma();
+    const service = buildService(fakePrisma);
+    const r = await service.register({ email: 'd@b.com', name: 'A B', password: 'secret1', dateOfBirth: 'xx' } as any);
+    expect(r).toHaveProperty('token');
+    expect(fakePrisma.usersByEmail.get('d@b.com').dateOfBirth).toBeNull();
+  });
+});

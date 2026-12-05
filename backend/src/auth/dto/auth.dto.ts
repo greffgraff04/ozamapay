@@ -39,6 +39,30 @@ export class RegisterDto {
   @IsOptional()
   @IsString()
   agentCode?: string;
+
+  // 5 déc 2026 — identité déclarée, FACULTATIVE (les anciennes versions de
+  // l'app ne l'envoient pas). Stockée à côté de `name`, qui reste obligatoire
+  // et inchangé. Voir src/auth/user-identity.util.ts. La date est lue de façon
+  // tolérante (JJ/MM/AAAA ou AAAA-MM-JJ) : illisible → ignorée, jamais d'échec.
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  firstName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  lastName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  dateOfBirth?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  country?: string;
 }
 
 export class LoginDto {

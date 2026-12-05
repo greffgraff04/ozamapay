@@ -69,10 +69,17 @@ export function verifySumsubWebhookSignature(
 // il est fourni et présent dans les documents du candidat, idType/idNumber sont
 // pris sur CE document (cas Williamson : CIN refusée puis passeport approuvé —
 // sans ça, idDocs[0] pourrait être la CIN refusée). Sinon, repli sur idDocs[0].
+//
+// `accountNames` (optionnel, 5 déc 2026) : prénom/nom DÉCLARÉS sur le compte
+// (User.firstName/lastName). Utilisés UNIQUEMENT si Sumsub ne renvoie pas de
+// lastName (cas des permis haïtiens : nom complet entier dans firstName) ET que
+// le compte a les DEUX. On prend alors les deux du compte, sans mélanger avec
+// le firstName Sumsub. Sinon comportement inchangé (lastName absent → null).
 export function extractKycFieldsFromApplicant(
   applicant: any,
   applicantId: string,
   preferredIdDocType?: string | null,
+  accountNames?: { firstName?: string | null; lastName?: string | null } | null,
 ): null | {
   firstName: string;
   lastName: string;
@@ -92,8 +99,14 @@ export function extractKycFieldsFromApplicant(
   const fixed = applicant?.fixedInfo || {};
   const pick = (k: string) => info[k] ?? fixed[k] ?? null;
 
-  const firstName = pick('firstName');
-  const lastName = pick('lastName');
+  let firstName = pick('firstName');
+  let lastName = pick('lastName');
+  const accountFirst = accountNames?.firstName?.trim();
+  const accountLast = accountNames?.lastName?.trim();
+  if (!lastName && accountFirst && accountLast) {
+    firstName = accountFirst;
+    lastName = accountLast;
+  }
   const dob = pick('dob'); // "YYYY-MM-DD"
   const country = pick('country') || '';
   const phone = pick('phone') || '';
@@ -694,7 +707,19 @@ export class SumsubService {
       // pour idType/idNumber). AUCUN téléchargement/upload ici.
       const refs = await this.resolveApprovedImageRef(applicantId);
 
-      const fields = extractKycFieldsFromApplicant(applicant, applicantId, refs.idFrontDocType);
+      // 5 déc 2026 — repli sur le prénom/nom DÉCLARÉS du compte si Sumsub n'a
+      // pas de lastName (permis haïtien). Compte sans nom déclaré → inchangé.
+      const sumsubHasLastName = !!(applicant?.info?.lastName ?? applicant?.fixedInfo?.lastName);
+      const accountHasNames = !!(user.firstName?.trim() && user.lastName?.trim());
+      const fields = extractKycFieldsFromApplicant(applicant, applicantId, refs.idFrontDocType, {
+        firstName: user.firstName,
+        lastName: user.lastName,
+      });
+      if (!sumsubHasLastName && accountHasNames && fields) {
+        this.logger.log(
+          'Sumsub GREEN: lastName absent chez Sumsub — prénom/nom déclarés du compte utilisés',
+        );
+      }
       if (!fields) {
         this.logger.warn(
           'Sumsub GREEN: données applicant incomplètes (identité/document) — aucune ligne Kyc créée',
