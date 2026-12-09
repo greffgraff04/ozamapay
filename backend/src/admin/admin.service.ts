@@ -21,6 +21,31 @@ export class AdminService {
     private readonly kycService: KycService,
   ) {}
 
+  // Source d'un document KYC pour la route protégée de consultation (approche
+  // « servir via le backend »). LECTURE SEULE. Valide le champ demandé et
+  // n'autorise QUE nos URLs ImageKit (garde anti-SSRF). Ne renvoie jamais l'URL
+  // au client : elle sert uniquement au backend pour aller chercher les octets.
+  async getKycDocumentSource(kycId: string, which: 'id' | 'selfie') {
+    if (which !== 'id' && which !== 'selfie') {
+      throw new BadRequestException('Tip dokiman an pa valid');
+    }
+    const kyc = await this.prisma.kyc.findUnique({
+      where: { id: kycId },
+      select: { id: true, userId: true, idImage: true, userPhoto: true },
+    });
+    if (!kyc) throw new NotFoundException('Dosye KYC sa a pa egziste');
+    const url = which === 'id' ? kyc.idImage : kyc.userPhoto;
+    if (!url) throw new NotFoundException('Pa gen dokiman pou chan sa a');
+    const allowedPrefixes = [
+      'https://ik.imagekit.io/',
+      process.env.IMAGEKIT_URL_ENDPOINT,
+    ].filter(Boolean) as string[];
+    if (!allowedPrefixes.some((p) => url.startsWith(p))) {
+      throw new BadRequestException('Sous dokiman an pa otorize');
+    }
+    return { url, userId: kyc.userId };
+  }
+
   async getDashboardStats() {
     const walletAggregates = await this.prisma.wallet.aggregate({ _sum: { balance: true } });
     const totalHTGInSystem = walletAggregates._sum.balance ? Number(walletAggregates._sum.balance) : 0;
