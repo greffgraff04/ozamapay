@@ -68,11 +68,11 @@ export class KycController {
     const parsedData = JSON.parse(body.additionalData);
 
     const idImageUrl = files.idCardFile?.[0]
-      ? await this.imagekitService.uploadFile(files.idCardFile[0], 'kyc')
+      ? await this.imagekitService.uploadIdentityDocument(files.idCardFile[0], 'kyc')
       : '';
 
     const userPhotoUrl = files.userPhotoFile?.[0]
-      ? await this.imagekitService.uploadFile(files.userPhotoFile[0], 'kyc')
+      ? await this.imagekitService.uploadIdentityDocument(files.userPhotoFile[0], 'kyc')
       : '';
 
     const merged = {

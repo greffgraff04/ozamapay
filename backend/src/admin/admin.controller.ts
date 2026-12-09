@@ -1,4 +1,5 @@
-import { Controller, Get, Patch, Post, Delete, Param, Body, Req, UseGuards, HttpCode, HttpStatus, Query } from '@nestjs/common';
+import { Controller, Get, Patch, Post, Delete, Param, Body, Req, Res, UseGuards, HttpCode, HttpStatus, Query } from '@nestjs/common';
+import type { Response } from 'express';
 import { AdminService } from './admin.service';
 import { TrackingService } from '../tracking/tracking.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -61,6 +62,41 @@ export class AdminController {
     const result = await this.adminService.reviewKyc(kycId, body.status, adminId);
     await this.adminService.logActivity(adminId, `KYC_${body.status}`, `KYC ${kycId} — ${body.status}`, ip);
     return result;
+  }
+
+  // Consultation d'une pièce KYC SANS exposer l'URL ImageKit : le backend va
+  // chercher les octets côté serveur et les renvoie. Chaque consultation est
+  // journalisée (piste d'audit). which ∈ { id, selfie }.
+  @Get('kyc/:id/document/:which')
+  @UseGuards(CooGuard)
+  async getKycDocument(
+    @Param('id') kycId: string,
+    @Param('which') which: 'id' | 'selfie',
+    @Req() req: any,
+    @Res() res: Response,
+  ) {
+    const adminId = req.user?.id || 'ADMIN-SYS';
+    const ip = ((req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim()) || req.ip;
+
+    const { url } = await this.adminService.getKycDocumentSource(kycId, which);
+
+    const upstream = await fetch(url);
+    if (!upstream.ok) {
+      res.status(502).json({ message: 'Dokiman an pa ka rekipere kounye a' });
+      return;
+    }
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+
+    // Journal de consultation (piste d'audit). Jamais l'URL dans la réponse.
+    await this.adminService.logActivity(adminId, 'KYC_DOC_VIEW', `KYC ${kycId} — ${which}`, ip);
+
+    res.set({
+      'Content-Type': contentType,
+      'Cache-Control': 'no-store',
+      'Content-Disposition': 'inline',
+    });
+    res.send(buffer);
   }
 
   @Post('users/:userId/topup')
